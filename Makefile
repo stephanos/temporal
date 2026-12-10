@@ -429,12 +429,7 @@ TESTPILOT_PROTOCOL_PROTOS := \
 	proto/internal/temporal/server/api/testpilot/v1/source.proto \
 	proto/internal/temporal/server/api/testpilot/v1/value.proto
 
-.PHONY: canary-build umpire-check-testpilot-protocol
-
-canary-build:
-	@printf $(COLOR) "Build the production canary..."
-	@mise exec -- go build -o ./.build/umpire-canary ./tools/canary/cmd/umpire-canary
-	@printf 'Built ./.build/umpire-canary\n'
+.PHONY: umpire-check-testpilot-protocol
 
 umpire-check-testpilot-protocol: $(API_BINPB) $(TESTPILOT_PROTOCOL_PROTOS)
 	@printf $(COLOR) "Check Testpilot protocol..."
