@@ -1,0 +1,115 @@
+.PHONY: canary-build umpire-check-testpilot-protocol umpire umpire-check-live-tests
+
+# The one host loop: umpire <question|explore|reduce|replay|repeat> --model <guest.wasm> ...
+umpire:
+	@printf $(COLOR) "Build the Umpire Runner command..."
+	@mise exec -- go build -o ./.build/umpire ./tools/umpire/cmd/umpire
+	@printf 'Built ./.build/umpire\n'
+
+.PHONY: umpire-guest umpire-check-model-slice umpire-check-model-gaps
+umpire-guest: $(API_BINPB)
+	@/bin/bash "$(CURDIR)/model/scripts/framework-root.sh" >/dev/null
+	@$(RUST_MODEL_CARGO) run --manifest-path "$(CURDIR)/model/Cargo.toml" --package temporal-xtask --bin temporal-xtask --profile dev -- guest umpire-temporal-guest "$(CURDIR)/model/hosts/go/umpire_temporal_guest.wasm"
+
+umpire-check-model-slice:
+	@set -eu; \
+		temporary=$$(mktemp "$${TMPDIR:-/tmp}/umpire-model-slice.XXXXXXXXXX"); \
+		trap 'rm -f "$$temporary"' EXIT HUP INT TERM; \
+		status=0; \
+		CGO_ENABLED=0 \
+			mise exec -- go test -v -count=1 -timeout 10m -tags 'test_dep integration' \
+			./tests -run '^TestTestpilotModelSlice(ThroughUmpire)?$$' > "$$temporary" 2>&1 || status=$$?; \
+		cat "$$temporary"; \
+		if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+		awk '/^[[:space:]]*--- PASS:/ { passed[$$3] = 1 } \
+			END { count = split("TestTestpilotModelSlice TestTestpilotModelSlice/Annotations TestTestpilotModelSlice/Transport TestTestpilotModelSlice/Reconciliation TestTestpilotModelSlice/Reconciliation/raw/Complete TestTestpilotModelSlice/Reconciliation/raw/Fail TestTestpilotModelSlice/Reconciliation/raw/wrong-result TestTestpilotModelSlice/Reconciliation/raw/wrong-failure TestTestpilotModelSlice/Reconciliation/raw/complete-instead-of-fail TestTestpilotModelSlice/Reconciliation/raw/Terminal/Complete TestTestpilotModelSlice/Reconciliation/raw/Terminal/Fail TestTestpilotModelSlice/Reconciliation/raw/Terminal/wrong-result TestTestpilotModelSlice/Reconciliation/raw/Terminal/wrong-failure TestTestpilotModelSlice/Reconciliation/raw/Terminal/complete-instead-of-fail TestTestpilotModelSlice/Reconciliation/raw/Terminal/response-mutated-history TestTestpilotModelSlice/Reconciliation/sdk/Complete TestTestpilotModelSlice/Reconciliation/sdk/Fail TestTestpilotModelSlice/Reconciliation/sdk/wrong-result TestTestpilotModelSlice/Reconciliation/sdk/wrong-failure TestTestpilotModelSlice/Reconciliation/sdk/complete-instead-of-fail TestTestpilotModelSlice/Reconciliation/sdk/Terminal/Complete TestTestpilotModelSlice/Reconciliation/sdk/Terminal/Fail TestTestpilotModelSlice/Reconciliation/sdk/Terminal/wrong-result TestTestpilotModelSlice/Reconciliation/sdk/Terminal/wrong-failure TestTestpilotModelSlice/Reconciliation/sdk/Terminal/complete-instead-of-fail TestTestpilotModelSlice/Reconciliation/sdk/Terminal/response-mutated-history TestTestpilotModelSliceThroughUmpire TestTestpilotModelSliceThroughUmpire/raw TestTestpilotModelSliceThroughUmpire/raw/UnheldCancelScope TestTestpilotModelSliceThroughUmpire/raw/Complete TestTestpilotModelSliceThroughUmpire/raw/Fail TestTestpilotModelSliceThroughUmpire/raw/RetryThenComplete TestTestpilotModelSliceThroughUmpire/raw/CancelBeforeWorkerStart TestTestpilotModelSliceThroughUmpire/raw/CancelAfterCompletion TestTestpilotModelSliceThroughUmpire/raw/HostRefusal TestTestpilotModelSliceThroughUmpire/sdk TestTestpilotModelSliceThroughUmpire/sdk/UnheldCancelScope TestTestpilotModelSliceThroughUmpire/sdk/Complete TestTestpilotModelSliceThroughUmpire/sdk/Fail TestTestpilotModelSliceThroughUmpire/sdk/RetryThenComplete TestTestpilotModelSliceThroughUmpire/sdk/CancelBeforeWorkerStart TestTestpilotModelSliceThroughUmpire/sdk/CancelAfterCompletion TestTestpilotModelSliceThroughUmpire/sdk/HostRefusal TestTestpilotModelSliceThroughUmpire/Controls TestTestpilotModelSliceThroughUmpire/Controls/complete-instead-of-fail TestTestpilotModelSliceThroughUmpire/Controls/wrong-result TestTestpilotModelSliceThroughUmpire/Controls/empty TestTestpilotModelSliceThroughUmpire/ProvisionLifecycle TestTestpilotModelSliceThroughUmpire/UnreachableEndpoint TestTestpilotModelSliceThroughUmpire/ReplayWithoutServer", required, " "); \
+				for (i = 1; i <= count; i++) if (!passed[required[i]]) { \
+					printf "Required Model slice test did not pass: %s\n", required[i]; failed = 1 \
+				} exit failed }' "$$temporary"
+
+umpire-check-model-gaps:
+	@set -eu; \
+		temporary=$$(mktemp "$${TMPDIR:-/tmp}/umpire-model-gaps.XXXXXXXXXX"); \
+		trap 'rm -f "$$temporary"' EXIT HUP INT TERM; \
+		status=0; \
+		CGO_ENABLED=0 \
+			mise exec -- go test -v -count=1 -timeout 20m -tags 'test_dep integration' \
+			./tests -run '^TestTestpilotModelGap(s|LoggerPreservesFailuresWithoutPrivateOutput)$$' > "$$temporary" 2>&1 || status=$$?; \
+		cat "$$temporary"; \
+		if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+		awk '/^--- PASS:/ { passed[$$3] = 1 } \
+			END { count = split("TestTestpilotModelGaps TestTestpilotModelGapLoggerPreservesFailuresWithoutPrivateOutput", required, " "); \
+				for (i = 1; i <= count; i++) if (!passed[required[i]]) { \
+					printf "Required Model gap test did not pass: %s\n", required[i]; failed = 1 \
+				} exit failed }' "$$temporary"
+
+umpire-check-live-tests: umpire-check-model-slice umpire-check-model-gaps
+	@set -eu; \
+		physical_tmpdir=$$(cd "$${TMPDIR:-/tmp}" && pwd -P); \
+		temporary=$$(TMPDIR="$$physical_tmpdir" mktemp); \
+		expected=$$(TMPDIR="$$physical_tmpdir" mktemp); \
+		actual=$$(TMPDIR="$$physical_tmpdir" mktemp); \
+		trap 'rm -f "$$temporary" "$$expected" "$$actual"' EXIT HUP INT TERM; \
+		status=0; \
+		TMPDIR="$$physical_tmpdir" mise exec -- go test -v -count=1 -timeout 30m -tags 'test_dep integration' \
+			./tests -run '^TestTestpilot' > "$$temporary" 2>&1 || status=$$?; \
+		cat "$$temporary"; \
+		sed -n -E 's/^[[:space:]]*--- FAIL: ([^ ]+).*/\1/p' "$$temporary" | LC_ALL=C sort -u > "$$actual"; \
+		: > "$$expected"; \
+		if [ "$$status" -ne 0 ] && [ ! -s "$$actual" ]; then \
+			printf 'The live suite failed without reporting a test identity.\n'; \
+			exit "$$status"; \
+		fi; \
+		if ! diff -u "$$expected" "$$actual"; then \
+			printf 'Live Testpilot failure identities differ from the empty expected set.\n'; \
+			exit 1; \
+		fi; \
+		passing=$$(sed -n -E 's/^[[:space:]]*--- PASS: ([^ ]+).*/\1/p' "$$temporary" | LC_ALL=C sort -u | grep -c . || true); \
+		if [ "$$passing" -lt 1 ]; then \
+			printf 'The live Testpilot selector matched no passing test identity.\n'; \
+			exit 1; \
+		fi; \
+		printf 'Live Testpilot failure identities match the empty expected set across %s passing identities.\n' "$$passing"
+
+
+
+##### model: Umpire in Rust (fn-210) #####
+RUST_MODEL_COMPILER_ENV = $(if $(filter require,$(UMPIRE_BACKENDS) $(UMPIRE_APALACHE)),CARGO_BUILD_JOBS=1)
+RUST_MODEL_CARGO = MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false $(RUST_MODEL_COMPILER_ENV) mise exec -- cargo --config "$(CURDIR)/model/.cargo/config.toml"
+RUST_MODEL_FRAMEWORK = framework=$$(/bin/bash "$(CURDIR)/model/scripts/framework-root.sh") && $(RUST_MODEL_COMPILER_ENV) /bin/bash "$$framework/tools/scripts/run-xtask.sh"
+
+export UMPIRE_QUICK_CACHE UMPIRE_CACHE_DISABLE
+
+.PHONY: model-check model-prerequisites model-quick model-fmt model-update model-time model-validate
+model-quick: RUST_MODEL_COMPILER_ENV = CARGO_BUILD_JOBS=1
+model-quick:
+	@/bin/bash "$(CURDIR)/model/scripts/framework-root.sh" >/dev/null
+	@$(RUST_MODEL_CARGO) run --manifest-path "$(CURDIR)/model/Cargo.toml" --package temporal-xtask --bin temporal-xtask --profile dev -- quick
+
+model-check: override UMPIRE_QUICK_CACHE = 0
+model-check: override UMPIRE_CACHE_DISABLE = 1
+model-check:
+	@/bin/bash "$(CURDIR)/model/scripts/framework-root.sh" >/dev/null
+	@$(RUST_MODEL_CARGO) run --manifest-path "$(CURDIR)/model/Cargo.toml" --package temporal-xtask --bin temporal-xtask --profile dev -- gate
+
+model-prerequisites: override UMPIRE_QUICK_CACHE = 0
+model-prerequisites: override UMPIRE_CACHE_DISABLE = 1
+model-prerequisites: $(PROTOC_GEN_GO) $(PROTOC_GEN_GO_GRPC) $(API_BINPB)
+
+model-fmt:
+	@/bin/bash "$(CURDIR)/model/scripts/framework-root.sh" >/dev/null
+	@$(RUST_MODEL_FRAMEWORK) fmt
+	@$(RUST_MODEL_CARGO) fmt --manifest-path "$(CURDIR)/model/Cargo.toml" --all
+
+model-update:
+	@/bin/bash "$(CURDIR)/model/scripts/framework-root.sh" >/dev/null
+	@$(RUST_MODEL_FRAMEWORK) update
+	@INSTA_UPDATE=always TRYBUILD=overwrite $(RUST_MODEL_CARGO) run --manifest-path "$(CURDIR)/model/Cargo.toml" --package temporal-xtask --bin temporal-xtask --profile dev -- test-run
+
+model-time:
+	@/bin/bash "$(CURDIR)/model/scripts/framework-root.sh" >/dev/null
+	@printf $(COLOR) "Time the model feedback loop (fn-210 R30)..."
+	@$(RUST_MODEL_CARGO) run --manifest-path "$(CURDIR)/model/Cargo.toml" --package temporal-xtask --bin temporal-xtask --profile dev -- time
+
+model-validate:
+	@$(MAKE) UMPIRE_BACKENDS=require model-time
