@@ -17,9 +17,7 @@ from umpire import (
     between,
     eventually,
     fair,
-    init,
     invariant,
-    one_of,
     outcome,
     progress,
 )
@@ -70,25 +68,16 @@ class Activity(Model, world=World):
     cancel_requested: bool = False
     # Waiting budget, armed initially and on retry.
     schedule_to_start_remaining: int | None = between(
-        0, MAX_TICKS, starts=one_of(None, 1, 2, 3)
+        0, MAX_TICKS, starts=World.schedule_to_start
     )
     # Running budget, armed on delivery.
     start_to_close_remaining: int | None = between(0, MAX_TICKS, starts=None)
     # Global budget spanning every attempt, never replenished.
     schedule_to_close_remaining: int | None = between(
-        0, MAX_TICKS, starts=one_of(None, 1, 2, 3)
+        0, MAX_TICKS, starts=World.schedule_to_close
     )
     # Running budget reset by heartbeats.
     heartbeat_remaining: int | None = between(0, MAX_TICKS, starts=None)
-
-    @init
-    def armed_from_policy(self):
-        assert self.schedule_to_start_remaining == countdown.arm(
-            World.schedule_to_start
-        )
-        assert self.schedule_to_close_remaining == countdown.arm(
-            World.schedule_to_close
-        )
 
     @action(Caller)
     def request_cancel(self):
@@ -118,21 +107,49 @@ class Activity(Model, world=World):
         self.heartbeat_remaining = countdown.arm(World.heartbeat_timeout)
 
     @action(Worker)
-    def respond_completed(self):
-        assert self.phase == Phase.STARTED  # noqa: UMP313
+    def respond_completed(self, attempt: int = between(1, World.maximum_attempts)):
+        """Complete the running attempt; a late answer from another attempt is not found."""
+        assert self.phase == Phase.STARTED or self.stale(attempt)  # noqa: UMP313
+        if attempt != self.attempt:
+            raise Rejection.NOT_FOUND
+
         self.phase = Phase.COMPLETED
         self.clear_terminal()
 
     @action(Worker)
-    def respond_failed(self, retryable: bool):
-        """Fail a started activity, allowing retry when policy permits."""
-        assert self.phase == Phase.STARTED  # noqa: UMP313
+    def respond_failed(
+        self, retryable: bool, attempt: int = between(1, World.maximum_attempts)
+    ):
+        """Fail the running attempt, allowing retry when policy permits."""
+        assert self.phase == Phase.STARTED or self.stale(attempt)  # noqa: UMP313
+        if attempt != self.attempt:
+            raise Rejection.NOT_FOUND
+
         if retryable and self.cancel_requested:
             self.fail()
         elif retryable and self.attempt < World.maximum_attempts:
             self.retry()
         else:
             self.fail()
+        assert self.phase == Phase.FAILED or not (
+            retryable and before(self).pending_cancel
+        ), "pending retryable failure fails"
+        assert self.phase == Phase.FAILED or not (
+            not retryable and before(self).pending_cancel
+        ), "pending nonretryable failure fails"
+        assert self.phase == Phase.SCHEDULED or not (
+            retryable
+            and before(self).running_without_cancel
+            and before(self).attempt < World.maximum_attempts
+        ), "ordinary retry rearms"
+        assert self.phase == Phase.FAILED or not (
+            retryable
+            and before(self).running_without_cancel
+            and before(self).attempt == World.maximum_attempts
+        ), "ordinary retry at cap fails"
+        assert self.phase == Phase.FAILED or not (
+            not retryable and before(self).running_without_cancel
+        ), "ordinary nonretryable failure fails"
 
     @action(Worker)
     def record_heartbeat(self):
@@ -212,6 +229,10 @@ class Activity(Model, world=World):
     @property
     def pending_cancel(self) -> bool:
         return self.phase == Phase.STARTED and self.cancel_requested
+
+    @property
+    def running_without_cancel(self) -> bool:
+        return self.phase == Phase.STARTED and not self.cancel_requested
 
     @property
     def started_cancel_pends(self) -> bool:
