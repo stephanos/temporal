@@ -182,3 +182,32 @@ self-loop of a stale `respond_completed` or `respond_failed`.
 | 09 | 3 | 3,1,3,- | 69 | 442 | 724 | 7 |
 | 10 | 2 | -,3,3,2 | 59 | 372 | 507 | 8 |
 | 11 | 3 | 2,-,-,- | 27 | 114 | 186 | 6 |
+
+## Agreement check
+
+`../python-checks` is a small Cargo crate with its own workspace that depends only on the
+sibling framework's current crates. For each Model and World below it lowers the Model with
+the project's `lib/`, passes `validate()`, and pins the interpreter's reached states, edges and
+every claim's verdict (all hold). Under `UMPIRE_BACKENDS=require` TLC checks the emitted module
+too and must give the same class, the same reached states and the same verdict per claim; each
+such case writes TLC's output and the comparison to `.umpire/evidence/agreement/`.
+
+```sh
+make -C temporal model-python-check      # interpreter only, about 3 s
+make -C temporal model-python-validate   # with required TLC, about 1 min
+```
+
+| Model | World | states | edges | Rust edges (context) |
+| --- | --- | --- | --- | --- |
+| Activity | 3/1,1,none,none (default) | 21 | 150 | 96 |
+| Activity | 3/3,3,3,3 | 87 | 1197 | 747 |
+| Activity | 3/3,1,3,none | 45 | 504 | 306 |
+| Activity | 3/none,none,none,2 | 27 | 246 | 156 |
+| Protocol | 2/1,1,none,none (default) | 23 | 107 | 80 |
+| Protocol | 3/3,3,3,3 | 90 | 1200 | 750 |
+| Protocol | 2/none,3,3,2 | 59 | 507 | 372 |
+| Protocol | 3/3,1,3,none | 69 | 724 | 442 |
+
+A World is `maximum_attempts/schedule_to_start,start_to_close,schedule_to_close,heartbeat_timeout`.
+The Rust column is the Model without the late-answer input, whose graph equals the Rust
+Model's; states are the same in both.

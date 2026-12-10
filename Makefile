@@ -1020,3 +1020,13 @@ model-time:
 
 model-validate:
 	@$(MAKE) UMPIRE_BACKENDS=require model-time
+
+# The Python Models in model/python: interpreter counts and verdicts on their selected Worlds,
+# and with model-python-validate TLC's agreement. The checks build against the sibling
+# framework's crates, so they run with its toolchain pin.
+.PHONY: model-python-check model-python-validate
+model-python-check:
+	@framework=$$(/bin/bash "$(CURDIR)/model/scripts/framework-root.sh") && MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false mise -C "$$framework" exec -- cargo nextest run --manifest-path "$(CURDIR)/model/python-checks/Cargo.toml"
+
+model-python-validate:
+	@$(MAKE) UMPIRE_BACKENDS=require model-python-check
