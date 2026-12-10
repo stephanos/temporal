@@ -10,31 +10,28 @@ Place both repositories under one parent directory:
 <dev-root>/
   temporal/
   umpire/
-  go.work
 ```
 
-Cargo dependencies resolve the sibling Umpire source directly. From the parent,
-create a Go workspace only if one does not already exist:
+Temporal's `go.mod` replaces `github.com/temporalio/umpire/hosts/go` with `../umpire/hosts/go`
+and `umpire.local/temporal` with `./model/hosts/go`. A parent `go.work` is optional; one that
+exists must use `./temporal`, or run Go with `GOWORK=off`.
 
-```sh
-go work init ./temporal ./umpire/hosts/go ./umpire/reference/kettle ./temporal/model/hosts/go
-```
+## Current state
 
-For an existing workspace, add the four modules with `go work use` and preserve
-unrelated entries. Check `go env GOWORK` and `go list -m -json` from Temporal to
-confirm that the host resolves to the local sibling checkout.
+The Wasm/Rust live path is [archived](../archive/README.md). There is no Cargo workspace, guest
+build, `make model-*` target or live Model test in this repository, and uncommitted framework
+edits are checked from the Umpire checkout.
 
-Run Temporal's `make model-check` and `make model-validate` locally with both
-checkouts present. Refresh its owned guest with `make umpire-guest`. Framework
-checks run from the Umpire checkout. Uncommitted framework edits are consumed
-locally; no package publication or remote checkout fallback replaces that source.
+These packages still import framework packages that no longer exist, so `go build ./...` and
+`go vet ./...` fail on them with or without the sibling checkout:
 
-The migration retains fresh paired source, generation, guest reproduction and
-Rust/Go edit proofs. CI support remains separate future work; local passing checks
-do not establish public CI compatibility.
+- `common/testing/testpilot/temporal/act`
+- `tools/canary/{authority,cmd/umpire-canary,controller,preflight,testharness}`
 
-A checkout without the sibling `../umpire` cannot resolve `github.com/temporalio/umpire/hosts/go`.
-On such a checkout, including public CI, packages that import it (`tools/umpire/...`,
-`tools/canary/...`, `common/testing/testpilot/temporal/act` and the `./tests` functional
-package) and `go list -m all` fail with a missing replacement directory. This is the
-expected cost of keeping Umpire local-only.
+The tests of `common/testing/testpilot` and `tools/canary` that list the dependencies of those
+packages fail for the same reason.
+
+CI support remains separate future work; local passing checks do not establish public CI
+compatibility. A checkout without the sibling `../umpire` cannot resolve
+`github.com/temporalio/umpire/hosts/go`, so `go list -m all` fails there with a missing
+replacement directory.
