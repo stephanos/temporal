@@ -14,6 +14,7 @@ from umpire import (
     Rejection,
     Scope,
     System,
+    abstraction,
     action,
     before,
     between,
@@ -25,6 +26,7 @@ from umpire import (
     progress,
 )
 
+from activity import Activity, Phase
 from lib import countdown
 
 MAX_ATTEMPTS = 3
@@ -79,7 +81,7 @@ class Worker(Client): ...
 class Deadline(System): ...
 
 
-class Protocol(Model, world=World):
+class Protocol(Model, world=World, refines=Activity):
     lifecycle: Lifecycle = Lifecycle.QUEUED
     attempt: int = between(1, MAX_ATTEMPTS, starts=1)
     cancellation_pending: bool = False
@@ -285,6 +287,21 @@ class Protocol(Model, world=World):
             and not self.cancellation_pending
         )
 
+    @property
+    def phase(self) -> Phase:
+        """The feature Model's phase: an open lifecycle by name, a closed one by its outcome."""
+        if self.lifecycle == Lifecycle.QUEUED:
+            return Phase.SCHEDULED
+        if self.lifecycle == Lifecycle.EXECUTING:
+            return Phase.STARTED
+        if self.terminal_outcome == Terminal.COMPLETED:
+            return Phase.COMPLETED
+        if self.terminal_outcome == Terminal.FAILED:
+            return Phase.FAILED
+        if self.terminal_outcome == Terminal.CANCELED:
+            return Phase.CANCELED
+        return Phase.TIMED_OUT
+
     def stale(self, attempt: int) -> bool:
         """An open execution addressed at another attempt."""
         return not self.closed and attempt != self.attempt
@@ -316,6 +333,19 @@ class Protocol(Model, world=World):
         self.attempt_budget = countdown.tick(self.attempt_budget)
         self.execution_budget = countdown.tick(self.execution_budget)
         self.heartbeat_budget = countdown.tick(self.heartbeat_budget)
+
+    @abstraction
+    def activity(self) -> Activity:
+        """The feature Model's state: its phase, and every budget under its own name."""
+        return Activity(
+            phase=self.phase,
+            attempt=self.attempt,
+            cancel_requested=self.cancellation_pending,
+            schedule_to_start_remaining=self.queued_budget,
+            start_to_close_remaining=self.attempt_budget,
+            schedule_to_close_remaining=self.execution_budget,
+            heartbeat_remaining=self.heartbeat_budget,
+        )
 
     @invariant
     def selected_attempts(self):
