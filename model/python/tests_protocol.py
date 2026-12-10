@@ -1,0 +1,125 @@
+"""The protocol's discriminating traces.
+
+The regression group runs on the project's default World: two attempts, one-tick
+ScheduleToStart and StartToClose, no global or heartbeat deadline. The `heartbeat` group needs
+a heartbeat deadline with no competing attempt or global one:
+`umpire test --group heartbeat --world maximum_attempts=2 --world schedule_to_start=none
+--world start_to_close=none --world schedule_to_close=none --world heartbeat_timeout=1`.
+"""
+
+from umpire import Rejection, group, rejects, scenario
+
+from protocol import Failure, Lifecycle, Protocol, Terminal
+
+
+@scenario(
+    start=Protocol(
+        lifecycle=Lifecycle.QUEUED,
+        attempt=1,
+        cancellation_pending=False,
+        terminal_outcome=Terminal.NONE,
+        retained_failure=Failure.NONE,
+        queued_budget=1,
+        attempt_budget=None,
+        execution_budget=None,
+        heartbeat_budget=None,
+    )
+)
+def a_pending_retryable_failure_closes_failed_without_retry(p: Protocol):
+    p.poll(attempt=1)
+    p.request_cancel()
+    p.respond_failed(retryable=True, attempt=1)
+    assert p.terminal_outcome == Terminal.FAILED
+    assert p.retained_failure == Failure.RETRYABLE_WORKER
+    assert p.attempt == 1
+
+
+@scenario(
+    start=Protocol(
+        lifecycle=Lifecycle.QUEUED,
+        attempt=1,
+        cancellation_pending=False,
+        terminal_outcome=Terminal.NONE,
+        retained_failure=Failure.NONE,
+        queued_budget=1,
+        attempt_budget=None,
+        execution_budget=None,
+        heartbeat_budget=None,
+    )
+)
+def a_pending_start_to_close_expiry_times_out(p: Protocol):
+    p.poll(attempt=1)
+    p.request_cancel()
+    p.tick()
+    assert p.terminal_outcome == Terminal.TIMED_OUT
+    assert p.retained_failure == Failure.START_TO_CLOSE
+    assert p.attempt == 1
+
+
+@group("heartbeat")
+@scenario(
+    start=Protocol(
+        lifecycle=Lifecycle.QUEUED,
+        attempt=1,
+        cancellation_pending=False,
+        terminal_outcome=Terminal.NONE,
+        retained_failure=Failure.NONE,
+        queued_budget=None,
+        attempt_budget=None,
+        execution_budget=None,
+        heartbeat_budget=None,
+    )
+)
+def a_pending_heartbeat_expiry_times_out(p: Protocol):
+    p.poll(attempt=1)
+    p.request_cancel()
+    p.tick()
+    assert p.terminal_outcome == Terminal.TIMED_OUT
+    assert p.retained_failure == Failure.HEARTBEAT
+    assert p.attempt == 1
+
+
+@scenario(
+    start=Protocol(
+        lifecycle=Lifecycle.QUEUED,
+        attempt=1,
+        cancellation_pending=False,
+        terminal_outcome=Terminal.NONE,
+        retained_failure=Failure.NONE,
+        queued_budget=1,
+        attempt_budget=None,
+        execution_budget=None,
+        heartbeat_budget=None,
+    )
+)
+def an_acknowledged_cancel_closes_canceled(p: Protocol):
+    p.poll(attempt=1)
+    p.request_cancel()
+    assert rejects(p.respond_canceled(attempt=2), Rejection.NOT_FOUND)
+    p.respond_canceled(attempt=1)
+    assert p.terminal_outcome == Terminal.CANCELED
+    assert p.retained_failure == Failure.NONE
+
+
+@scenario(
+    start=Protocol(
+        lifecycle=Lifecycle.QUEUED,
+        attempt=1,
+        cancellation_pending=False,
+        terminal_outcome=Terminal.NONE,
+        retained_failure=Failure.NONE,
+        queued_budget=1,
+        attempt_budget=None,
+        execution_budget=None,
+        heartbeat_budget=None,
+    )
+)
+def a_late_answer_from_an_earlier_attempt_is_not_found(p: Protocol):
+    p.poll(attempt=1)
+    p.tick()
+    p.poll(attempt=2)
+    assert rejects(p.respond_completed(attempt=1), Rejection.NOT_FOUND)
+    assert rejects(p.respond_failed(retryable=False, attempt=1), Rejection.NOT_FOUND)
+    p.respond_completed(attempt=2)
+    assert p.terminal_outcome == Terminal.COMPLETED
+    assert p.retained_failure == Failure.START_TO_CLOSE

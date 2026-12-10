@@ -23,3 +23,11 @@ schedule_to_start = 1
 start_to_close = 1
 schedule_to_close = "none"
 heartbeat_timeout = "none"
+
+# Two attempts, one-tick ScheduleToStart and StartToClose, no global or heartbeat deadline.
+[tool.umpire.world.Protocol]
+maximum_attempts = 2
+schedule_to_start = 1
+start_to_close = 1
+schedule_to_close = "none"
+heartbeat_timeout = "none"

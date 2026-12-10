@@ -3,9 +3,12 @@
 One Umpire Python project for the Temporal consumer, so its Models share `lib/`:
 
 - `activity.py`: the feature activity Model, ported from `../feature/activity/model.rs`.
+- `protocol.py`: the standalone activity protocol Model, ported from
+  `../shared/protocol/activity/model.rs`. It is authored from the pinned API, not from the
+  feature Model.
 - `lib/countdown.py`, `lib/closable.py`: countdown mechanics and closure laws, with no actors,
   World or Model.
-- `tests_activity.py`: scenarios and a search on the default World.
+- `tests_activity.py`, `tests_protocol.py`: scenarios and a search on each Model's default World.
 
 From the workspace root, with the sibling framework checkout:
 
@@ -15,8 +18,9 @@ UMPIRE_BACKENDS=require mise -C umpire exec -- cargo run -p umpire-cli -- check 
 mise -C umpire exec -- cargo run -p umpire-cli -- test temporal/model/python
 ```
 
-`--world FIELD=VALUE` overrides the default World in `pyproject.toml` (three attempts, one-tick
-ScheduleToStart and StartToClose, no global or heartbeat deadline), for example
+`--world FIELD=VALUE` overrides a Model's default World in `pyproject.toml` (Activity: three
+attempts; Protocol: two; both with one-tick ScheduleToStart and StartToClose and no global or
+heartbeat deadline), for example
 `--world schedule_to_close=3`. `none` is an absent deadline.
 
 ## Correspondence with the Rust Model
@@ -82,7 +86,7 @@ enables that entry in every trigger state.
   facts (`emit(...)` is `UMP320`), so this Model records no trigger and the StartToClose and
   Heartbeat expiries are one branch.
 
-## Counts
+## Activity counts
 
 `umpire check explore native` and `check explore tlc` (`UMPIRE_BACKENDS=require`) agree on
 every World below: same outcome, all 20 claims hold, TLC distinct states equal the reached
@@ -105,3 +109,76 @@ ScheduleToClose, Heartbeat (`-` absent).
 | all3 | 3 | 3,3,3,3 | 87 | 747 | 1197 | 9 |
 
 The five state invariants are inductive on every World.
+
+## The protocol Model
+
+`protocol.py` keeps the Rust protocol's full state and names: `lifecycle`, `attempt`,
+`cancellation_pending`, `terminal_outcome`, `retained_failure` and the four latent budgets
+`queued_budget`, `attempt_budget`, `execution_budget` and `heartbeat_budget`. Its actors,
+Client actions, inputs and rejections are the feature Model's, so a refinement can pair them.
+
+| Rust | Python |
+| --- | --- |
+| `Client::RequestCancel` | `Caller.request_cancel` |
+| `Worker::Deliver(u8)` | `Matching.poll(attempt)`, a System action |
+| `Worker::Complete` | `Worker.respond_completed(attempt)` |
+| `Worker::Fail { retryable }` | `Worker.respond_failed(retryable, attempt)` |
+| `Worker::Heartbeat` | `Worker.record_heartbeat` |
+| `Worker::AcknowledgeCancel(u8)` | `Worker.respond_canceled(attempt)` |
+| `#[internal] Timer::Tick` | `Deadline.tick`, a System action |
+| `#[effect] finish` | `close(result)`, which also sets the terminal outcome |
+| `#[effect] consume`, `schedule_retry` | `consume`, `retry` |
+
+Every invariant and postcondition keeps its Rust name. The four invariants are inductive. The
+postconditions that judge every action are step invariants (`terminal_is_final`,
+`rejection_preserves_full_state`, `attempt_changes_only_by_retry`,
+`retry_rearms_queue_preserves_execution`, `spanning_budget_never_increases`,
+`pending_failure_is_not_acknowledgement`). The per-action ones are trailing asserts:
+`cancellation_request_preserves_running_timers` on `request_cancel`,
+`heartbeat_resets_only_its_interval` on `record_heartbeat`, and `every_live_budget_descends`,
+`execution_expiry_dominates`, `local_expiry_priority_retains_its_cause` and
+`pending_expiry_is_not_acknowledgement` on `tick`. The Rust nested `if` of
+`local_expiry_priority_retains_its_cause` becomes the property `due`, the cause the next Tick
+selects: the first budget at one in priority order.
+
+The World admits each present timeout from one to three ticks (`between(1, MAX_TICKS)`), so
+a present-zero budget is refused by the World bounds, and an absent timeout (`none`) stays
+distinct from any present value.
+
+Deferred:
+
+- **Facts.** The Rust `Tick` returns an `Expired` fact. Without `emit`, the selected cause is
+  visible only in `retained_failure`, which the Rust Model also records.
+- **`view.rs`.** The public projection is not Model logic. The refinement relation is
+  full-state, so no view is ported; an `ObservableModel` view can follow once fn-287.5 lands.
+- **`RawStart::into_effective`.** The raw-request defaults (the standalone waiting default,
+  refusing an absent StartToClose together with an absent ScheduleToClose) belong to the
+  realization (fn-326). The World here is the effective parameters.
+
+`tests_protocol.py` runs the README's three minimal discriminators (a pending retryable
+failure closes Failed without retry; pending StartToClose and Heartbeat expiries close
+TimedOut with their cause), the acknowledgement trace, and a late attempt-1 answer rejected
+while attempt 2 runs. The Heartbeat trace needs its own World and runs in the `heartbeat`
+group (the command is in the file's docstring).
+
+## Protocol counts
+
+Native and TLC agree as for the Activity Model; all 16 claims hold on every World. "Rust" is
+the Model without the late-answer input, whose counts equal the Rust fixtures in
+`../shared/protocol/activity/expected/worlds.txt.snap`. Each added edge is again a `NOT_FOUND`
+self-loop of a stale `respond_completed` or `respond_failed`.
+
+| World | max | timeouts | states | edges (Rust) | edges (now) | depth |
+| --- | --- | --- | --- | --- | --- | --- |
+| 00 | 1 | 1,1,-,- | 9 | 22 | 22 | 2 |
+| 01 | 3 | 1,1,-,- | 37 | 162 | 252 | 6 |
+| 02 | 3 | -,-,-,- | 21 | 87 | 141 | 6 |
+| 03 (default) | 2 | 1,1,-,- | 23 | 80 | 107 | 4 |
+| 04 | 1 | -,-,3,- | 14 | 53 | 53 | 4 |
+| 05 | 3 | -,-,-,2 | 44 | 259 | 409 | 8 |
+| 06 | 3 | 3,3,3,3 | 90 | 750 | 1200 | 9 |
+| 07 | 2 | 1,1,1,1 | 16 | 54 | 72 | 4 |
+| 08 | 2 | -,2,-,2 | 33 | 177 | 240 | 7 |
+| 09 | 3 | 3,1,3,- | 69 | 442 | 724 | 7 |
+| 10 | 2 | -,3,3,2 | 59 | 372 | 507 | 8 |
+| 11 | 3 | 2,-,-,- | 27 | 114 | 186 | 6 |
