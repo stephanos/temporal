@@ -18,6 +18,7 @@ from umpire import (
     eventually,
     fair,
     invariant,
+    only,
     outcome,
     progress,
 )
@@ -131,24 +132,24 @@ class Activity(Model, world=World):
             self.retry()
         else:
             self.fail()
-        assert self.phase == Phase.FAILED or not (
-            retryable and before(self).pending_cancel
+        assert not (retryable and before(self).pending_cancel) or (
+            self.phase == Phase.FAILED
         ), "pending retryable failure fails"
-        assert self.phase == Phase.FAILED or not (
-            not retryable and before(self).pending_cancel
+        assert not (not retryable and before(self).pending_cancel) or (
+            self.phase == Phase.FAILED
         ), "pending nonretryable failure fails"
-        assert self.phase == Phase.SCHEDULED or not (
+        assert not (
             retryable
             and before(self).running_without_cancel
             and before(self).attempt < World.maximum_attempts
-        ), "ordinary retry rearms"
-        assert self.phase == Phase.FAILED or not (
+        ) or (self.phase == Phase.SCHEDULED), "ordinary retry rearms"
+        assert not (
             retryable
             and before(self).running_without_cancel
             and before(self).attempt == World.maximum_attempts
-        ), "ordinary retry at cap fails"
-        assert self.phase == Phase.FAILED or not (
-            not retryable and before(self).running_without_cancel
+        ) or (self.phase == Phase.FAILED), "ordinary retry at cap fails"
+        assert not (not retryable and before(self).running_without_cancel) or (
+            self.phase == Phase.FAILED
         ), "ordinary nonretryable failure fails"
 
     @action(Worker)
@@ -156,25 +157,7 @@ class Activity(Model, world=World):
         """Reset the heartbeat budget; the response reports the existing pending bit."""
         assert self.phase == Phase.STARTED  # noqa: UMP313
         self.heartbeat_remaining = countdown.arm(World.heartbeat_timeout)
-        assert self.phase == Phase.STARTED, "heartbeat preserves attempt and global"
-        assert self.attempt == before(self).attempt, (
-            "heartbeat preserves attempt and global"
-        )
-        assert self.cancel_requested == before(self).cancel_requested, (
-            "heartbeat preserves attempt and global"
-        )
-        assert (
-            self.schedule_to_close_remaining == before(self).schedule_to_close_remaining
-        ), "heartbeat preserves attempt and global"
-        assert self.start_to_close_remaining == before(self).start_to_close_remaining, (
-            "heartbeat preserves attempt and global"
-        )
-        assert (
-            self.schedule_to_start_remaining == before(self).schedule_to_start_remaining
-        ), "heartbeat preserves attempt and global"
-        assert self.heartbeat_remaining == countdown.arm(World.heartbeat_timeout), (
-            "heartbeat preserves attempt and global"
-        )
+        assert self.only_heartbeat_reset, "heartbeat preserves attempt and global"
 
     @action(Worker)
     def respond_canceled(self, attempt: int = between(1, World.maximum_attempts)):
@@ -233,6 +216,21 @@ class Activity(Model, world=World):
     @property
     def running_without_cancel(self) -> bool:
         return self.phase == Phase.STARTED and not self.cancel_requested
+
+    @property
+    def only_heartbeat_reset(self) -> bool:
+        """Still started, with only the heartbeat budget rearmed."""
+        return (
+            self.phase == Phase.STARTED
+            and self.attempt == before(self).attempt
+            and self.cancel_requested == before(self).cancel_requested
+            and self.schedule_to_start_remaining
+            == before(self).schedule_to_start_remaining
+            and self.start_to_close_remaining == before(self).start_to_close_remaining
+            and self.schedule_to_close_remaining
+            == before(self).schedule_to_close_remaining
+            and self.heartbeat_remaining == countdown.arm(World.heartbeat_timeout)
+        )
 
     @property
     def started_cancel_pends(self) -> bool:
@@ -341,6 +339,7 @@ class Activity(Model, world=World):
 
     @invariant
     def policy_in_range(self):
+        # Tautological, since the World declares these ranges; kept for name parity with Rust.
         assert 1 <= World.maximum_attempts <= MAX_ATTEMPTS
         assert countdown.within(World.schedule_to_start, MAX_TICKS)
         assert countdown.within(World.start_to_close, MAX_TICKS)
@@ -422,8 +421,14 @@ class Activity(Model, world=World):
         )
 
     fair_worker: Scope = fair(poll, respond_completed)
+    answered: Scope = only(respond_failed) | fair(respond_failed)
 
     @progress(assuming=fair_worker)
     def eventually_closed(self):
         if not self.closed:
             eventually(self.closed)
+
+    @progress(assuming=answered)
+    def running_failure_is_accepted(self):
+        if self.phase == Phase.STARTED:
+            eventually(self.phase != Phase.STARTED)

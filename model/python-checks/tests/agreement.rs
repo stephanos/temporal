@@ -3,14 +3,16 @@
 //!
 //! - Each case lowers its Model with the project's `lib/` imports, passes `validate()`, and the
 //!   interpreter reaches the pinned states and edges with every claim holding.
+//! - The edges include the stale `NOT_FOUND` answers of the owner's 2026-12-10 decision
+//!   (`respond_completed` or `respond_failed` naming another attempt). Without them each graph
+//!   has the Rust Model's edge count, which the case pins too.
 //! - With `UMPIRE_BACKENDS=require` (nextest's `jvm` group; outside nextest
 //!   `UMPIRE_TLC_UNGROUPED=1`), TLC checks the emitted module too: the same class, the same
 //!   reached states and the same verdict per claim. Each such case writes TLC's output and the
 //!   comparison to `model/python/.umpire/evidence/agreement/<case>.txt`.
 //!
 //! A World is written `maximum_attempts/schedule_to_start,start_to_close,schedule_to_close,
-//! heartbeat_timeout`, with `none` for an absent timeout. The edge counts include the stale
-//! `NOT_FOUND` answers of the owner's 2026-12-10 decision, so they exceed the Rust Models'.
+//! heartbeat_timeout` ([`WORLD_FIELDS`]), with `none` for an absent timeout.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -44,6 +46,7 @@ const ACTIVITY: Model = Model {
         "global_never_replenished",
         "attempt_changes_only_on_retry",
         "eventually_closed",
+        "running_failure_is_accepted",
     ],
 };
 
@@ -66,48 +69,58 @@ const PROTOCOL: Model = Model {
         "retry_rearms_queue_preserves_execution",
         "spanning_budget_never_increases",
         "pending_failure_is_not_acknowledgement",
+        "running_failure_is_accepted",
     ],
 };
 
 #[test]
 fn activity_default() {
-    agree(&ACTIVITY, "3/1,1,none,none", 21, 150);
+    agree(&ACTIVITY, "3/1,1,none,none", 21, 150, 96);
 }
 
 #[test]
 fn activity_all_three() {
-    agree(&ACTIVITY, "3/3,3,3,3", 87, 1197);
+    agree(&ACTIVITY, "3/3,3,3,3", 87, 1197, 747);
 }
 
 #[test]
 fn activity_short_attempt_under_global() {
-    agree(&ACTIVITY, "3/3,1,3,none", 45, 504);
+    agree(&ACTIVITY, "3/3,1,3,none", 45, 504, 306);
 }
 
 #[test]
 fn activity_heartbeat_only() {
-    agree(&ACTIVITY, "3/none,none,none,2", 27, 246);
+    agree(&ACTIVITY, "3/none,none,none,2", 27, 246, 156);
 }
 
 #[test]
 fn protocol_default() {
-    agree(&PROTOCOL, "2/1,1,none,none", 23, 107);
+    agree(&PROTOCOL, "2/1,1,none,none", 23, 107, 80);
 }
 
 #[test]
 fn protocol_all_three() {
-    agree(&PROTOCOL, "3/3,3,3,3", 90, 1200);
+    agree(&PROTOCOL, "3/3,3,3,3", 90, 1200, 750);
 }
 
 #[test]
 fn protocol_no_waiting_deadline() {
-    agree(&PROTOCOL, "2/none,3,3,2", 59, 507);
+    agree(&PROTOCOL, "2/none,3,3,2", 59, 507, 372);
 }
 
 #[test]
 fn protocol_short_attempt_under_global() {
-    agree(&PROTOCOL, "3/3,1,3,none", 69, 724);
+    agree(&PROTOCOL, "3/3,1,3,none", 69, 724, 442);
 }
+
+/// The World fields in the order a World string gives them, bound by name.
+const WORLD_FIELDS: [&str; 5] = [
+    "maximum_attempts",
+    "schedule_to_start",
+    "start_to_close",
+    "schedule_to_close",
+    "heartbeat_timeout",
+];
 
 /// A Model file of the project and the names of its claims, every one expected to hold.
 struct Model {
@@ -116,19 +129,31 @@ struct Model {
 }
 
 /// Checks `model` on `world`: the pinned counts and verdicts, and TLC's agreement when required.
-fn agree(model: &Model, world: &str, states: usize, edges: usize) {
+/// `rust_edges` is the edge count without the stale answers.
+fn agree(model: &Model, world: &str, states: usize, edges: usize, rust_edges: usize) {
     let label = format!("{} {world}", model.module);
     let lowered = lower(model.module);
     let binding = bind(&lowered, world);
 
     let interpreter = Interpreter::new(&lowered, &binding)
         .unwrap_or_else(|error| panic!("{label}: run error: {error:?}"));
-    let counts = interpreter
+    let exploration = interpreter
         .explore(Interpreter::BUDGET)
-        .unwrap_or_else(|error| panic!("{label}: {error:?}"))
-        .counts();
+        .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+    let counts = exploration.counts();
     assert!(!counts.cut, "{label}: the exploration was cut");
     assert_eq!((counts.reached, counts.emitted), (states, edges), "{label}: states and edges");
+    let late = exploration
+        .transitions()
+        .iter()
+        .filter(|edge| {
+            let entry = interpreter.render_entry(&interpreter.catalog()[edge.entry]);
+            let answer = entry.starts_with("Worker.respond_completed(")
+                || entry.starts_with("Worker.respond_failed(");
+            answer && interpreter.render_outcome(edge.emitted.outcome) == "NOT_FOUND"
+        })
+        .count();
+    assert_eq!(counts.emitted - late, rust_edges, "{label}: edges without the stale answers");
 
     let expected: BTreeMap<String, Verdict> =
         model.claims.iter().map(|claim| ((*claim).to_owned(), Verdict::Verified)).collect();
@@ -176,16 +201,20 @@ fn lower(module: &str) -> ir::Model {
     document.model.unwrap_or_else(|| panic!("{module}: no Model"))
 }
 
-/// The binding of `world` to the five World fields, in their declaration order.
+/// The binding of `world` to the Model's World fields, matched by name to [`WORLD_FIELDS`].
 fn bind(model: &ir::Model, world: &str) -> WorldBinding {
     let (attempts, timeouts) = world.split_once('/').unwrap_or_else(|| panic!("World {world}"));
     let texts: Vec<&str> = std::iter::once(attempts).chain(timeouts.split(',')).collect();
+    assert_eq!(texts.len(), WORLD_FIELDS.len(), "World {world}");
+    let given: BTreeMap<&str, &str> = WORLD_FIELDS.into_iter().zip(texts).collect();
     let fields = &model.world.as_ref().unwrap_or_else(|| panic!("no World")).fields;
-    assert_eq!(fields.len(), texts.len(), "World {world}");
+    assert_eq!(fields.len(), given.len(), "World {world}: the Model's World fields");
     let values = fields
         .iter()
-        .zip(texts)
-        .map(|(field, text)| {
+        .map(|field| {
+            let text = given
+                .get(field.name.as_str())
+                .unwrap_or_else(|| panic!("World {world}: no value for `{}`", field.name));
             let optional = matches!(
                 field.value_type.as_ref().and_then(|ty| ty.kind.as_ref()),
                 Some(ir::r#type::Kind::OptionType(_))

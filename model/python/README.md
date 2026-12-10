@@ -76,8 +76,21 @@ is refused (`UMP509`). Listing every attempt admits the stale self-loops, and ea
 refuted with a cycle. Adding `fair(...)` holds only without `within=1`, and on a World with
 fewer than three attempts the selector names entries the catalog lacks (a run error). No
 selector can say "the current attempt", so the claims are trailing asserts of `respond_failed`
-instead. For the current attempt they state the same one-step result; the precondition already
-enables that entry in every trigger state.
+instead. They keep the one-step result of an accepted current-attempt failure, but not the
+progress claims' other half: that the failure is enabled in every trigger state. A precondition
+that disabled it there would still satisfy the five asserts.
+
+`running_failure_is_accepted` restores that half by name, without exact inputs: under
+`answered: Scope = only(respond_failed) | fair(respond_failed)`, every Started activity leaves
+Started. Each attempt's failure is fair on its own, so a path that only takes stale answers is
+unfair. A mutant whose `respond_failed` precondition excludes a pending cancellation refutes it
+(a cycle; a deadlock with one attempt) while the five asserts still hold. The protocol Model
+has the same claim over `Lifecycle.EXECUTING`.
+
+Not modelled, left for the realization (fn-326): an answer naming a future attempt of an open
+activity is rejected `NOT_FOUND` here like a past one, and an answer to a closed activity is
+disabled (no edge) rather than rejected. The server's actual responses to both decide whether
+the Models need another rejection.
 
 ## Omitted
 
@@ -88,10 +101,11 @@ enables that entry in every trigger state.
 
 ## Activity counts
 
-`umpire check explore native` and `check explore tlc` (`UMPIRE_BACKENDS=require`) agree on
-every World below: same outcome, all 20 claims hold, TLC distinct states equal the reached
-states. "Rust" is the Model before the late-answer decision, whose graph equals the Rust
-Model's; "now" adds the stale answers. Timeouts are ScheduleToStart, StartToClose,
+One-off evidence, not pinned: the agreement check below pins four of these Worlds. On
+2026-12-10, `umpire check explore native` and `check explore tlc` (`UMPIRE_BACKENDS=require`)
+agreed on every World below: same outcome, all 21 claims hold, and TLC's distinct states
+equal the reached states. "Rust" is the Model before the late-answer decision, whose graph
+equals the Rust Model's; "now" adds the stale answers. Timeouts are ScheduleToStart, StartToClose,
 ScheduleToClose, Heartbeat (`-` absent).
 
 | World | max | timeouts | states | edges (Rust) | edges (now) | depth |
@@ -163,7 +177,8 @@ group (the command is in the file's docstring).
 
 ## Protocol counts
 
-Native and TLC agree as for the Activity Model; all 16 claims hold on every World. "Rust" is
+One-off evidence, not pinned: the agreement check pins four of these Worlds. Native and TLC
+agreed as for the Activity Model; all 17 claims hold on every World. "Rust" is
 the Model without the late-answer input, whose counts equal the Rust fixtures in
 `../shared/protocol/activity/expected/worlds.txt.snap`. Each added edge is again a `NOT_FOUND`
 self-loop of a stale `respond_completed` or `respond_failed`.
@@ -188,7 +203,8 @@ self-loop of a stale `respond_completed` or `respond_failed`.
 `../python-checks` is a small Cargo crate with its own workspace that depends only on the
 sibling framework's current crates. For each Model and World below it lowers the Model with
 the project's `lib/`, passes `validate()`, and pins the interpreter's reached states, edges and
-every claim's verdict (all hold). Under `UMPIRE_BACKENDS=require` TLC checks the emitted module
+every claim's verdict (all hold). It also pins the edges without the stale `NOT_FOUND` answers
+against the Rust Model's count. Worlds are bound by field name. Under `UMPIRE_BACKENDS=require` TLC checks the emitted module
 too and must give the same class, the same reached states and the same verdict per claim; each
 such case writes TLC's output and the comparison to `.umpire/evidence/agreement/`.
 
@@ -197,7 +213,7 @@ make -C temporal model-python-check      # interpreter only, about 3 s
 make -C temporal model-python-validate   # with required TLC, about 1 min
 ```
 
-| Model | World | states | edges | Rust edges (context) |
+| Model | World | states | edges | edges without stale answers (= Rust) |
 | --- | --- | --- | --- | --- |
 | Activity | 3/1,1,none,none (default) | 21 | 150 | 96 |
 | Activity | 3/3,3,3,3 | 87 | 1197 | 747 |
@@ -209,5 +225,4 @@ make -C temporal model-python-validate   # with required TLC, about 1 min
 | Protocol | 3/3,1,3,none | 69 | 724 | 442 |
 
 A World is `maximum_attempts/schedule_to_start,start_to_close,schedule_to_close,heartbeat_timeout`.
-The Rust column is the Model without the late-answer input, whose graph equals the Rust
-Model's; states are the same in both.
+States are the same with and without the stale answers.

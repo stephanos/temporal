@@ -12,12 +12,17 @@ from umpire import (
     Client,
     Model,
     Rejection,
+    Scope,
     System,
     action,
     before,
     between,
+    eventually,
+    fair,
     invariant,
+    only,
     outcome,
+    progress,
 )
 
 from lib import countdown
@@ -101,13 +106,9 @@ class Protocol(Model, world=World):
             self.cancellation_pending = True
         else:
             self.close(Terminal.CANCELED)
-        assert not self.cancellation_pending or self.timers_kept, (
+        assert not self.cancellation_pending or self.running_state_kept, (
             "cancellation request preserves running timers"
         )
-        assert not self.cancellation_pending or (
-            self.attempt == before(self).attempt
-            and self.retained_failure == before(self).retained_failure
-        ), "cancellation request preserves running timers"
 
     @action(Matching)
     def poll(self, attempt: int = between(1, World.maximum_attempts)):
@@ -157,25 +158,7 @@ class Protocol(Model, world=World):
         """Reset the heartbeat interval; the response reports the existing pending bit."""
         assert self.lifecycle == Lifecycle.EXECUTING  # noqa: UMP313
         self.heartbeat_budget = countdown.arm(World.heartbeat_timeout)
-        assert (
-            self.lifecycle == Lifecycle.EXECUTING
-            and self.attempt == before(self).attempt
-        ), "heartbeat resets only its interval"
-        assert self.cancellation_pending == before(self).cancellation_pending, (
-            "heartbeat resets only its interval"
-        )
-        assert (
-            self.terminal_outcome == before(self).terminal_outcome
-            and self.retained_failure == before(self).retained_failure
-        ), "heartbeat resets only its interval"
-        assert (
-            self.queued_budget == before(self).queued_budget
-            and self.attempt_budget == before(self).attempt_budget
-            and self.execution_budget == before(self).execution_budget
-        ), "heartbeat resets only its interval"
-        assert self.heartbeat_budget == countdown.arm(World.heartbeat_timeout), (
-            "heartbeat resets only its interval"
-        )
+        assert self.only_heartbeat_reset, "heartbeat resets only its interval"
 
     @action(Worker)
     def respond_canceled(self, attempt: int = between(1, World.maximum_attempts)):
@@ -243,13 +226,30 @@ class Protocol(Model, world=World):
         return self.lifecycle == Lifecycle.EXECUTING and self.cancellation_pending
 
     @property
-    def timers_kept(self) -> bool:
-        """No budget changed in this step."""
+    def running_state_kept(self) -> bool:
+        """No budget, attempt or retained failure changed in this step."""
         return (
             self.queued_budget == before(self).queued_budget
             and self.attempt_budget == before(self).attempt_budget
             and self.execution_budget == before(self).execution_budget
             and self.heartbeat_budget == before(self).heartbeat_budget
+            and self.attempt == before(self).attempt
+            and self.retained_failure == before(self).retained_failure
+        )
+
+    @property
+    def only_heartbeat_reset(self) -> bool:
+        """Still executing, with only the heartbeat interval rearmed."""
+        return (
+            self.lifecycle == Lifecycle.EXECUTING
+            and self.attempt == before(self).attempt
+            and self.cancellation_pending == before(self).cancellation_pending
+            and self.terminal_outcome == before(self).terminal_outcome
+            and self.retained_failure == before(self).retained_failure
+            and self.queued_budget == before(self).queued_budget
+            and self.attempt_budget == before(self).attempt_budget
+            and self.execution_budget == before(self).execution_budget
+            and self.heartbeat_budget == countdown.arm(World.heartbeat_timeout)
         )
 
     @property
@@ -389,3 +389,10 @@ class Protocol(Model, world=World):
             or self.terminal_outcome == Terminal.FAILED
             or self.terminal_outcome == Terminal.TIMED_OUT
         )
+
+    answered: Scope = only(respond_failed) | fair(respond_failed)
+
+    @progress(assuming=answered)
+    def running_failure_is_accepted(self):
+        if self.lifecycle == Lifecycle.EXECUTING:
+            eventually(self.lifecycle != Lifecycle.EXECUTING)
