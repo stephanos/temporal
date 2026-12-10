@@ -22,7 +22,9 @@ Paths under `wasm-live/` mirror the original repository paths.
 ## What stayed in place
 
 - `model/feature/`, `model/shared/` and `model/foundation/`: the Rust Model sources, read as
-  specification input by the fn-283 port. Without the Cargo workspace they do not compile.
+  specification input by the fn-283 port. Without the Cargo workspace they do not compile. Their Rust
+  module root is `wasm-live/model/realization/src/lib.rs`, whose `#[path]` links resolve under
+  `wasm-live/model/`, so they no longer reach these directories.
 - `model/hosts/go/guest.go` and `umpire_temporal_guest.wasm`: `tools/canary` calls
   `temporal.Guest()`. The committed guest can no longer be regenerated.
 - `common/testing/testpilot/temporal/act` and `tools/canary`: they still import removed framework
