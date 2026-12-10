@@ -70,6 +70,10 @@ and Kettle module ownership rows in the next section describe their current path
 
 ## Current Go tooling ownership
 
+> `tools/umpire/`, `tools/canary`, Testpilot's `temporal/act`, the Temporal guest's Go module and
+> the reference executors are [archived](../model/archive/README.md). Text and table rows that name
+> them, here and below, record them as they were.
+
 `tools/umpire/` contains only `cmd/umpire`, the shared Runner command, and
 `temporaldriver`, which composes Testpilot's Temporal Driver with the raw and SDK
 reference workers. The command depends on the shared Go Runner and that driver;

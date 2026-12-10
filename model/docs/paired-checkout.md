@@ -12,9 +12,9 @@ Place both repositories under one parent directory:
   umpire/
 ```
 
-Temporal's `go.mod` replaces `github.com/temporalio/umpire/hosts/go` with `../umpire/hosts/go`
-and `umpire.local/temporal` with `./model/hosts/go`. A parent `go.work` is optional; one that
-exists must use `./temporal`, or run Go with `GOWORK=off`.
+Temporal's `go.mod` neither requires nor replaces an Umpire module, so its Go build needs no
+sibling checkout. A parent `go.work` is optional; one that exists must use `./temporal`, or run Go
+with `GOWORK=off`.
 
 ## Current state
 
@@ -22,16 +22,8 @@ The Wasm/Rust live path is [archived](../archive/README.md). There is no Cargo w
 build, `make model-*` target or live Model test in this repository, and uncommitted framework
 edits are checked from the Umpire checkout.
 
-These packages still import framework packages that no longer exist, so `go build ./...` and
-`go vet ./...` fail on them with or without the sibling checkout:
-
-- `common/testing/testpilot/temporal/act`
-- `tools/canary/{authority,cmd/umpire-canary,controller,preflight,testharness}`
-
-The tests of `common/testing/testpilot` and `tools/canary` that list the dependencies of those
-packages fail for the same reason.
+The Go code that imported the framework (`temporal/act`, `tools/canary` and the committed guest's
+module) is archived with it.
 
 CI support remains separate future work; local passing checks do not establish public CI
-compatibility. A checkout without the sibling `../umpire` cannot resolve
-`github.com/temporalio/umpire/hosts/go`, so `go list -m all` fails there with a missing
-replacement directory.
+compatibility.

@@ -1,5 +1,8 @@
 # Guest builds: reproduction and diagnostics
 
+> **Archived.** The guest build, the committed Temporal guest and `temporal.Guest()` are
+> [archived](archive/README.md). The text records them as they were; its commands no longer run.
+
 From `model/`, `mise exec -- cargo xtask guest <crate> <output> [--check]` builds a cdylib with
 the mise-pinned Rust 1.99.1 compiler, `--locked`, `wasm32-wasip1` and `profile.guest`.
 It discovers the output through Cargo's artifact messages, including custom library
