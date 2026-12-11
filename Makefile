@@ -443,6 +443,37 @@ umpire-check-testpilot-protocol: $(API_BINPB) $(TESTPILOT_PROTOCOL_PROTOS)
 			mise exec -- go test -count=1 -tags test_dep ./common/testing/testpilot \
 			-run '^TestProtocolMessagesCarryLeadingComments$$'
 
+# Drives the Activity Model against a local cluster (model/conformance/activity/README.md). The
+# command is the README's; every test listed here must leave a pass record.
+UMPIRE_MODEL_SLICE_TESTS = TestGuard TestProjection TestStartRefusal TestUnmappedEntries TestUnreachableEndpoint \
+	TestActivity TestActivity/Complete TestActivity/FailRetryable TestActivity/FailNonRetryable \
+	TestActivity/RetryThenComplete TestActivity/StaleCompletion TestActivity/CancelBeforeWorkerStart \
+	TestActivity/CancelAfterCompletion TestActivity/IdlePoll TestActivity/complete-instead-of-fail \
+	TestActivity/ReplayWithoutServer TestActivity/ProvisionFailure
+
+.PHONY: umpire-check-model-slice
+umpire-check-model-slice:
+	@printf $(COLOR) "Check the Activity Model against a local cluster..."
+	@set -eu; \
+		temporary=$$(mktemp "$${TMPDIR:-/tmp}/umpire-model-slice.XXXXXXXXXX"); \
+		trap 'rm -f "$$temporary"' EXIT HUP INT TERM; \
+		status=0; \
+		( temporal=$$(pwd -P) umpire=$$(cd ../umpire && pwd -P) && \
+			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
+				gen-go "$$temporal/model/python/activity.py" \
+				--out "$$temporal/model/conformance/activity/gen/activity" \
+				--module temporal.local/umpire/activity && \
+			cd "$$temporal/model/conformance/activity" && \
+			GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./... \
+		) > "$$temporary" || status=$$?; \
+		cat "$$temporary"; \
+		if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+		awk '/"Action":"pass"/ && match($$0, /"Test":"[^"]*"/) { passed[substr($$0, RSTART + 8, RLENGTH - 9)] = 1 } \
+			END { count = split("$(strip $(UMPIRE_MODEL_SLICE_TESTS))", required, " "); \
+				for (i = 1; i <= count; i++) if (!passed[required[i]]) { \
+					printf "Required Model slice test did not pass: %s\n", required[i]; failed = 1 \
+				} exit failed }' "$$temporary"
+
 # Removes named scratch directories under .flow/tmp (UMPIRE_SCRATCH="fn112-3 fn114-1").
 UMPIRE_SCRATCH ?=
 .PHONY: umpire-clean-scratch

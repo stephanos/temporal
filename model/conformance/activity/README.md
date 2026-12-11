@@ -20,6 +20,9 @@ Run from the Temporal checkout, with the Umpire checkout beside it
 every path is absolute, and the tests run only after generation succeeds, never against a stale
 `gen/`. Where builds go through a managed build launcher, run the whole command under it.
 
+`make umpire-check-model-slice`, from the Temporal checkout, runs this command and requires a
+`pass` record for every test on its list. A test added here is added to that list.
+
 ```sh
 temporal=$(pwd -P) umpire=$(cd ../umpire && pwd -P)
 mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p umpire-cli -- \
@@ -99,7 +102,8 @@ Each case is `driver.Open`, then a Describe that must be explained as `SCHEDULED
 `Step` per plan entry, each followed by a Describe. Every Describe must be OK and judged as exactly
 one explained event. Each case requires its counts, no finding, every Describe and delivering
 poll naming the case's activity id and the run id Start returned, and an observe-only replay of
-its calls (`driver.Observe`) that skips none.
+its calls (`driver.Observe`, with a fresh adapter) that skips none and gives one run with an equal
+record, counts and finding.
 
 | Case | Plan | Counts |
 | --- | --- | --- |
@@ -114,3 +118,33 @@ its calls (`driver.Observe`) that skips none.
 Two setup failures are run errors, not findings: `TestUnreachableEndpoint` opens a session against
 a closed port, and `ProvisionFailure` provisions a namespace that already exists and requires
 `NamespaceAlreadyExists`.
+
+### Control and replay
+
+`complete-instead-of-fail` runs the FailNonRetryable plan, its healthy baseline, over a test
+transport that sends `RespondActivityTaskCompleted` with the failure answer's token and answers
+the driver an OK failure response. Its first finding must be `unexplained`, at the Describe that
+shows `COMPLETED`; observe-only replay of its calls must report the same finding.
+
+`ReplayWithoutServer` judges each case's recorded `umpire.judge.v1.Run` again with
+`judge.Replay` over the generated Model and requires no mismatch. It calls no server, and needs
+the cases of the same test run.
+
+## Not covered
+
+These cases of the archived `umpire-check-model-slice` have no counterpart here.
+
+| Deferred, with no task | Reason |
+| --- | --- |
+| the `sdk` variant of each case | here the driver is the worker; an SDK worker runs concurrently, so it fits only observe-only capture |
+| live heartbeat (`Worker.record_heartbeat`) | the owner left live heartbeat calls out |
+| `Worker.respond_canceled` | no listed case acknowledges a cancellation after a delivery; both cancel cases drive only `Caller.request_cancel` |
+
+| Retired | Reason |
+| --- | --- |
+| ProvisionLifecycle | its check that the provisioned namespace is deleted is retired: `testcore.NewEnv` registers the namespace and cluster teardown removes the test store. ProvisionFailure covers setup errors |
+| UnheldCancelScope | a Wasm host behaviour with no wire counterpart |
+| HostRefusal | a Wasm host behaviour with no wire counterpart |
+| the `empty` control | an artefact of the guest runner |
+| the `wrong-result` control | it needs payload identity, which is out of scope |
+| the 26 `TestTestpilotModelSlice/*` subtests | built on the guest, the runner and `activityrelations`, all [archived](../../archive/README.md) |

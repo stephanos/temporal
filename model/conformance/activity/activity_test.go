@@ -13,9 +13,13 @@ import (
 	"go.temporal.io/server/common/dynamicconfig"
 	"go.temporal.io/server/common/namespace"
 	"go.temporal.io/server/tests/testcore"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/umpire/hosts/go/driver"
+	irv1 "github.com/temporalio/umpire/hosts/go/gen/umpire/ir/v1"
+	judgev1 "github.com/temporalio/umpire/hosts/go/gen/umpire/judge/v1"
+	"github.com/temporalio/umpire/hosts/go/judge"
 	"github.com/temporalio/umpire/hosts/go/model"
 
 	core "temporal.local/umpire/activity/activity"
@@ -72,11 +76,47 @@ type activityCase struct {
 	counts  driver.Counts
 }
 
-// live is one provisioned namespace on a testcore cluster, and a connection to its frontend.
+// live is one provisioned namespace on a testcore cluster, a connection to its frontend, and
+// the run record of each healthy case driven on it.
 type live struct {
-	env *testcore.TestEnv
-	ns  string
-	tr  *Transport
+	env  *testcore.TestEnv
+	ns   string
+	tr   *Transport
+	runs map[string]*judgev1.Run
+}
+
+// completeInsteadOfFail is the control's transport: it sends the completion with a failure
+// answer's token and answers the driver an OK failure response, so the Model is told the
+// attempt failed while the server completed it.
+type completeInsteadOfFail struct{ driver.Transport }
+
+func (c completeInsteadOfFail) Invoke(ctx context.Context, method string, request, response proto.Message) (uint32, string, error) {
+	if method != methodFailed {
+		return c.Transport.Invoke(ctx, method, request, response)
+	}
+	failed, ok := request.(*workflowservice.RespondActivityTaskFailedRequest)
+	if !ok {
+		return 0, "", fmt.Errorf("%s: unexpected request %T", method, request)
+	}
+	return c.Transport.Invoke(ctx, methodCompleted, &workflowservice.RespondActivityTaskCompletedRequest{
+		Namespace: failed.GetNamespace(),
+		TaskToken: failed.GetTaskToken(),
+		Identity:  failed.GetIdentity(),
+	}, &workflowservice.RespondActivityTaskCompletedResponse{})
+}
+
+// observeOnly replays r's calls through driver.Observe with a fresh adapter and requires the
+// one run it opens to equal r, with no call skipped.
+func (l *live) observeOnly(t *testing.T, f Fixture, world *irv1.WorldBinding, r *driver.Result) {
+	t.Helper()
+	observed, err := driver.Observe(core.Model{}, wire.Codec{}, world, &Adapter{Namespace: l.ns, Fixture: f}, r.Calls, driver.Options{})
+	require.NoError(t, err)
+	require.Equal(t, driver.Skipped{}, observed.Skipped)
+	require.Len(t, observed.Results, 1)
+	o := observed.Results[0]
+	require.True(t, proto.Equal(r.Run, o.Run), "driven: %v observed: %v", r.Run, o.Run)
+	require.Equal(t, r.Counts, o.Counts)
+	require.Equal(t, r.Finding, o.Finding)
 }
 
 // read sends the Describe and requires it OK, judged as exactly one explained event, and
@@ -124,8 +164,8 @@ func corroborate(t *testing.T, r *driver.Result, key string) {
 }
 
 // drive runs c through a Session: Open, a checking Describe explained as SCHEDULED/1, then
-// each turn followed by a Describe. It requires the counts, no finding, and an observe-only
-// replay of the calls that skips none.
+// each turn followed by a Describe. It requires the counts, no finding, and an equal
+// observe-only replay, and records the run.
 func (l *live) drive(t *testing.T, c activityCase) *driver.Result {
 	key := testcore.RandomizeStr("umpire-activity")
 	a := &Adapter{Namespace: l.ns, Fixture: c.fixture}
@@ -154,12 +194,43 @@ func (l *live) drive(t *testing.T, c activityCase) *driver.Result {
 	require.Equal(t, c.counts, r.Counts)
 	corroborate(t, r, key)
 
-	observed, err := driver.Observe(core.Model{}, wire.Codec{}, world, &Adapter{Namespace: l.ns, Fixture: c.fixture}, r.Calls, driver.Options{})
-	require.NoError(t, err)
-	require.Equal(t, driver.Skipped{}, observed.Skipped)
-	require.Len(t, observed.Results, 1)
-	require.Nil(t, observed.Results[0].Finding)
+	l.observeOnly(t, c.fixture, world, r)
+	l.runs[c.name] = r.Run
 	return r
+}
+
+// control drives a non-retryable failure through completeInsteadOfFail. The turns up to the
+// answer are explained; the Describe after it shows COMPLETED, which the Model cannot explain.
+func (l *live) control(t *testing.T) {
+	key := testcore.RandomizeStr("umpire-activity")
+	f := fixture(1)
+	a := &Adapter{Namespace: l.ns, Fixture: f}
+	w, err := f.World()
+	require.NoError(t, err)
+	world := wire.WorldToProto(w)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, world, a, completeInsteadOfFail{l.tr}, key, driver.Options{})
+	require.NoError(t, err)
+	read(t, s, a, key, turn{phase: core.PhaseScheduled, attempt: 1})
+	_, err = s.Step(poll1)
+	require.NoError(t, err)
+	read(t, s, a, key, turn{phase: core.PhaseStarted, attempt: 1})
+	_, err = s.Step(core.WorkerRespondFailed{Retryable: false, Attempt: 1})
+	require.NoError(t, err)
+	require.Nil(t, s.Result().Finding, "the substituted answer is explained as a failure")
+	at, err := s.Read(a.Reads(key)[0])
+	require.NoError(t, err)
+	r := s.Close()
+
+	require.NotNil(t, r.Finding, "the control survived")
+	require.Equal(t, "unexplained", r.Finding.Kind, r.Finding.Message)
+	require.Equal(t, at.Call, r.Finding.Call, r.Finding.Message)
+	require.Equal(t, declarations[methodDescribe], r.Finding.Declaration)
+	shown := r.Calls[at.Call].Response.(*workflowservice.DescribeActivityExecutionResponse).GetInfo()
+	require.Equal(t, enumspb.ACTIVITY_EXECUTION_STATUS_COMPLETED, shown.GetStatus())
+	l.observeOnly(t, f, world, r)
 }
 
 var (
@@ -172,7 +243,7 @@ var (
 
 func TestActivity(t *testing.T) {
 	env := testcore.NewEnv(t)
-	l := &live{env: env, ns: testcore.RandomizeStr("umpire-activity")}
+	l := &live{env: env, ns: testcore.RandomizeStr("umpire-activity"), runs: map[string]*judgev1.Run{}}
 	ctx, done := context.WithTimeout(context.Background(), 30*time.Second)
 	defer done()
 	require.NoError(t, provision(ctx, t, env, l.ns))
@@ -276,6 +347,17 @@ func TestActivity(t *testing.T) {
 		require.Equal(t, methodPoll, idle.Method)
 		require.Zero(t, idle.Code)
 		require.Empty(t, idle.Response.(*workflowservice.PollActivityTaskQueueResponse).GetTaskToken())
+	})
+
+	t.Run("complete-instead-of-fail", l.control)
+
+	// Each healthy run's record is judged again from itself, with no call to the cluster.
+	t.Run("ReplayWithoutServer", func(t *testing.T) {
+		require.Len(t, l.runs, len(cases)+1, "every case and IdlePoll recorded its run")
+		for name, run := range l.runs {
+			require.NotEmpty(t, run.GetEvents(), name)
+			require.Empty(t, judge.Replay(core.Model{}, wire.Codec{}, run), name)
+		}
 	})
 
 	t.Run("ProvisionFailure", func(t *testing.T) {

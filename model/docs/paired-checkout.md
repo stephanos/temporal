@@ -19,8 +19,8 @@ with `GOWORK=off`.
 ## Current state
 
 The Wasm/Rust live path is [archived](../archive/README.md). There is no Cargo workspace, guest
-build, `make model-*` target or live Model test in this repository, and uncommitted framework
-edits are checked from the Umpire checkout.
+build or `make model-*` target in this repository, and uncommitted framework edits are checked
+from the Umpire checkout.
 
 The Go code that imported the framework (`temporal/act`, `tools/canary` and the committed guest's
 module) is archived with it.
@@ -43,6 +43,9 @@ mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p u
   cd "$temporal/model/conformance/activity" &&
   GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./...
 ```
+
+`make umpire-check-model-slice` runs that command and requires a pass record for each listed
+test. It is the one live Model test here.
 
 CI support remains separate future work; local passing checks do not establish public CI
 compatibility.
