@@ -446,9 +446,12 @@ umpire-check-testpilot-protocol: $(API_BINPB) $(TESTPILOT_PROTOCOL_PROTOS)
 # Drives the Activity Model against a local cluster (model/conformance/activity/README.md). The
 # command is the README's; every test listed here must leave a pass record.
 UMPIRE_MODEL_SLICE_TESTS = TestGuard TestProjection TestStartRefusal TestUnmappedEntries TestUnreachableEndpoint \
+	TestWaitTimeout \
 	TestActivity TestActivity/Complete TestActivity/FailRetryable TestActivity/FailNonRetryable \
 	TestActivity/RetryThenComplete TestActivity/StaleCompletion TestActivity/CancelBeforeWorkerStart \
 	TestActivity/CancelAfterCompletion TestActivity/IdlePoll TestActivity/complete-instead-of-fail \
+	TestActivity/ScheduleToStartTimeout TestActivity/StartToCloseTimeout TestActivity/HeartbeatTimeout \
+	TestActivity/ScheduleToCloseTimeout \
 	TestActivity/ReplayWithoutServer TestActivity/ProvisionFailure
 
 .PHONY: umpire-check-model-slice

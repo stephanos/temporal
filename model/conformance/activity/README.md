@@ -9,7 +9,7 @@ which is git-ignored and never committed. There is no realization file.
 | --- | --- |
 | `adapter.go` | the `driver.Adapter` and `driver.Assigner`, and the `Fixture` each case derives its Start options and Model World from |
 | `transport.go` | the `driver.Transport` over its own gRPC connection |
-| `adapter_test.go` | the guard, the projection, start and entry refusals, and the unreachable endpoint; no cluster |
+| `adapter_test.go` | the guard, the projection, start and entry refusals, the unreachable endpoint, and the wait timeout; no cluster |
 | `activity_test.go` | the driven cases against a `testcore` cluster |
 
 ## Command
@@ -56,7 +56,7 @@ routes it by the binding its token names.
 
 | Temporal | Direction | Model |
 | --- | --- | --- |
-| `StartActivityExecution` | request | the World: `maximum_attempts` is `retry_policy.maximum_attempts`; `schedule_to_start`, `start_to_close`, `schedule_to_close` and `heartbeat_timeout` are the matching `*_timeout`, at `Fixture.Tick` per tick, absent when `None`. The retry interval is fixed at `Fixture.RetryInterval` and not in the Model |
+| `StartActivityExecution` | request | the World: `maximum_attempts` is `retry_policy.maximum_attempts`; `schedule_to_start`, `start_to_close`, `schedule_to_close` and `heartbeat_timeout` are the matching `*_timeout`, at `Fixture.Tick` per tick, absent when `None`. The Model World is the server's effective settings (`chasm/lib/activity/validator.go`): `schedule_to_close` supplies an unset `schedule_to_start` and `start_to_close` and caps them when set, and `start_to_close` caps `heartbeat_timeout`; a standalone activity has no run timeout, so without `schedule_to_close` the rest stay as set. The retry interval is fixed at `Fixture.RetryInterval` and not in the Model |
 | `StartActivityExecution` | response | `started=true` and a non-empty `run_id`, else refused; the start is the World's single declared start |
 | `DescribeActivityExecution` (`include_outcome`) | response | `info.status` and `info.run_state` give `phase` and `cancel_requested` (below); `info.attempt` is `attempt`. A non-OK Describe is refused |
 | `PollActivityTaskQueue` | assign | `Matching.poll(attempt)`, with `attempt` from the response's `attempt`; an OK poll with an empty `task_token` is idle |
@@ -116,6 +116,33 @@ record, counts and finding.
 | CancelAfterCompletion | poll(1), respond_completed(1), request_cancel, answered `NOT_FOUND` | Accepted 1, Rejected 1, Deliveries 1 |
 | IdlePoll | poll(1), respond_completed(1), then the namespace's long poll shortened to 3 s and poll(1), answered OK with an empty token | Accepted 1, Deliveries 1, Idle 1 |
 
+### Timer Worlds
+
+Each timer World has `maximum_attempts=1` and a tick of one second. Its checking Describe must
+also show the effective timeouts of its World. After the turn that arms the timer (the Start,
+or the poll), the test sends a Describe every 200 ms until the state changes. The changed read
+must be explained as `TIMED_OUT/1`, with the expected `TimeoutFailureInfo.timeout_type`. The steps
+its witness adds to the previous event's witness must include `Deadline.tick` with the matching
+`Expired` fact and no other expiry. The delivery of a polling World is never answered, so
+`Session.Close` reports `correlation:outstanding` at the poll; that is the expected end of the
+prefix, asserted after the timeout read.
+
+| Case | Request (ticks) | Model World (ticks) | Worker | Timeout |
+| --- | --- | --- | --- | --- |
+| ScheduleToStartTimeout | schedule_to_start 1, start_to_close 3 | the same | never polls | `SCHEDULE_TO_START` |
+| StartToCloseTimeout | start_to_close 1 | the same | polls at once, never answers | `START_TO_CLOSE` |
+| HeartbeatTimeout | heartbeat 1, start_to_close 3 | the same | polls at once, no heartbeat | `HEARTBEAT` |
+| ScheduleToCloseTimeout | schedule_to_close 2, start_to_close 3 | schedule_to_start 2, start_to_close 2, schedule_to_close 2 | polls at once, never answers | `SCHEDULE_TO_CLOSE` |
+
+The bounds: a timer fires at least one tick after the call that arms it, while each call before
+it takes milliseconds, so a tick of one second leaves the checking read and the poll a margin of
+two to three orders of magnitude. A wait may outlast the World's longest deadline by 15 s, for the
+timer queue's delay under load. The test transport applies that bound to every call of the
+wait. A call it cuts, whether as a transport error or as a `DEADLINE_EXCEEDED` status, is the
+distinct wait-timeout run error, never a status the adapter would refuse as malformed.
+`TestWaitTimeout` holds a Describe in flight past the bound and requires that error with no
+finding.
+
 Two setup failures are run errors, not findings: `TestUnreachableEndpoint` opens a session against
 a closed port, and `ProvisionFailure` provisions a namespace that already exists and requires
 `NamespaceAlreadyExists`.
@@ -127,7 +154,7 @@ transport that sends `RespondActivityTaskCompleted` with the failure answer's to
 the driver an OK failure response. Its first finding must be `unexplained`, at the Describe that
 shows `COMPLETED`, with the same activity id and run id checks as a case; observe-only replay of its calls must report the same finding.
 
-`ReplayWithoutServer` judges each case's recorded `umpire.judge.v1.Run` again with
+`ReplayWithoutServer` judges each case's and timer World's recorded `umpire.judge.v1.Run` again with
 `judge.Replay` over the generated Model and requires no mismatch. It calls no server, and needs
 the cases of the same test run.
 

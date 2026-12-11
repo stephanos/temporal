@@ -2,6 +2,7 @@ package activity
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/umpire/hosts/go/driver"
@@ -134,4 +136,41 @@ func TestUnreachableEndpoint(t *testing.T) {
 	s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, wire.WorldToProto(w), a, tr, "unreachable", driver.Options{})
 	require.ErrorIs(t, err, context.DeadlineExceeded, "an unreachable endpoint is a run error")
 	require.Nil(t, s)
+}
+
+// held starts every activity and holds every Describe in flight until its context ends, then
+// fails it as the gRPC transport does, or with the DEADLINE_EXCEEDED status a server sends.
+type held struct{ status bool }
+
+func (h held) Invoke(ctx context.Context, method string, _, response proto.Message) (uint32, string, error) {
+	switch method {
+	case methodStart:
+		proto.Merge(response, &workflowservice.StartActivityExecutionResponse{Started: true, RunId: "run"})
+		return 0, "", nil
+	case methodDescribe:
+		<-ctx.Done()
+		if h.status {
+			return uint32(codes.DeadlineExceeded), "context deadline exceeded", nil
+		}
+		return 0, "", fmt.Errorf("%s: %w", method, ctx.Err())
+	}
+	return 0, "", fmt.Errorf("%s: unexpected", method)
+}
+
+func TestWaitTimeout(t *testing.T) {
+	for _, h := range []held{{}, {status: true}} {
+		a := &Adapter{Namespace: "ns", Fixture: fixture(1)}
+		w, err := a.Fixture.World()
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		tr := &waiting{Transport: h}
+		s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, wire.WorldToProto(w), a, tr, "key", driver.Options{})
+		require.NoError(t, err)
+		tr.deadline = time.Now().Add(100 * time.Millisecond)
+		_, err = s.Read(a.Reads("key")[0])
+		cancel()
+		require.ErrorIs(t, err, errWaitTimeout, "status %t: a passed bound is a wait timeout", h.status)
+		require.Nil(t, s.Result().Finding, "status %t: a wait timeout is not a finding", h.status)
+		require.Zero(t, s.Result().Counts.Reads, "status %t: the cut Describe is not judged", h.status)
+	}
 }

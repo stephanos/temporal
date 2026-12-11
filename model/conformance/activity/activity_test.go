@@ -2,10 +2,12 @@ package activity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	activitypb "go.temporal.io/api/activity/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
@@ -13,7 +15,9 @@ import (
 	"go.temporal.io/server/common/dynamicconfig"
 	"go.temporal.io/server/common/namespace"
 	"go.temporal.io/server/tests/testcore"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/umpire/hosts/go/driver"
@@ -119,9 +123,9 @@ func (l *live) observeOnly(t *testing.T, f Fixture, world *irv1.WorldBinding, r 
 	require.Equal(t, r.Finding, o.Finding)
 }
 
-// read sends the Describe and requires it OK, judged as exactly one explained event, and
-// showing the turn's phase and attempt with no pending cancellation.
-func read(t *testing.T, s *driver.Session[core.World, core.State], a *Adapter, key string, want turn) {
+// described sends the Describe and requires it OK and judged as exactly one explained event.
+// It returns the response, the state it shows and the event's witness.
+func described(t *testing.T, s *driver.Session[core.World, core.State], a *Adapter, key string) (*workflowservice.DescribeActivityExecutionResponse, core.State, *judgev1.Explanation) {
 	t.Helper()
 	events := len(s.Result().Run.GetEvents())
 	at, err := s.Read(a.Reads(key)[0])
@@ -129,17 +133,28 @@ func read(t *testing.T, s *driver.Session[core.World, core.State], a *Adapter, k
 	r := s.Result()
 	require.Nil(t, r.Finding, "the Describe is explained")
 	require.Len(t, r.Run.GetEvents(), events+1, "the Describe is judged as one event")
-	require.NotNil(t, r.Run.GetEvents()[events].GetResponse().GetExplained(), "the Describe's event is explained")
+	witness := r.Run.GetEvents()[events].GetResponse().GetExplained()
+	require.NotNil(t, witness, "the Describe's event is explained")
 	c := r.Calls[at.Call]
 	require.Zero(t, c.Code, "the Describe is OK: %s", c.Message)
 	response := c.Response.(*workflowservice.DescribeActivityExecutionResponse)
 	info := response.GetInfo()
 	shown, ok := project(info)
 	require.True(t, ok, "status %v run state %v", info.GetStatus(), info.GetRunState())
+	return response, shown, witness
+}
+
+// read sends the Describe and requires it OK, judged as exactly one explained event, and
+// showing the turn's phase and attempt with no pending cancellation.
+func read(t *testing.T, s *driver.Session[core.World, core.State], a *Adapter, key string, want turn) *workflowservice.DescribeActivityExecutionResponse {
+	t.Helper()
+	response, shown, _ := described(t, s, a, key)
+	info := response.GetInfo()
 	require.Equal(t, core.State{Phase: want.phase, Attempt: want.attempt}, shown, "status %v run state %v", info.GetStatus(), info.GetRunState())
 	if want.retry != enumspb.RETRY_STATE_UNSPECIFIED {
 		require.Equal(t, want.retry, response.GetOutcome().GetRetryState())
 	}
+	return response
 }
 
 // propose takes e's turn. A failure answer must be judged as one explained event whose
@@ -251,6 +266,162 @@ func (l *live) control(t *testing.T) {
 	shown := r.Calls[at.Call].Response.(*workflowservice.DescribeActivityExecutionResponse).GetInfo()
 	require.Equal(t, enumspb.ACTIVITY_EXECUTION_STATUS_COMPLETED, shown.GetStatus())
 	l.observeOnly(t, f, world, r)
+}
+
+// errWaitTimeout is a wait for a timer that outlived its bound: a run error, never a finding.
+var errWaitTimeout = errors.New("wait timeout")
+
+// waiting is the timer Worlds' test transport. Once a wait deadline is set, it bounds every
+// call by it, and a call cut by it is errWaitTimeout. It never answers DEADLINE_EXCEEDED, which
+// the adapter would refuse, so the driver would report it as a malformed finding.
+type waiting struct {
+	driver.Transport
+	deadline time.Time
+}
+
+func (w *waiting) Invoke(ctx context.Context, method string, request, response proto.Message) (uint32, string, error) {
+	if w.deadline.IsZero() {
+		return w.Transport.Invoke(ctx, method, request, response)
+	}
+	bounded, cancel := context.WithDeadline(ctx, w.deadline)
+	defer cancel()
+	code, message, err := w.Transport.Invoke(bounded, method, request, response)
+	if err != nil && bounded.Err() != nil && ctx.Err() == nil || codes.Code(code) == codes.DeadlineExceeded {
+		return 0, "", fmt.Errorf("%s at %s: %w", method, w.deadline.Format(time.RFC3339Nano), errWaitTimeout)
+	}
+	return code, message, err
+}
+
+// timerTick is the wall time of one Deadline.tick in the timer Worlds. A timer fires one tick
+// or more after the call that arms it, while each call before it takes milliseconds.
+const timerTick = time.Second
+
+// timerSlack is how long a wait may outlast the timer's deadline before it is a wait timeout:
+// the timer queue's delay under load, with room to spare.
+const timerSlack = 15 * time.Second
+
+// timerPace is the pause between the Describes of a wait.
+const timerPace = 200 * time.Millisecond
+
+// timerCase is a World whose one deadline expires: the request's options, the World the
+// server makes of them, whether the worker polls at once, and the timeout that must fire.
+type timerCase struct {
+	name      string
+	fixture   Fixture
+	effective core.World
+	poll      bool
+	timeout   enumspb.TimeoutType
+	expired   core.TimeoutType
+}
+
+func timerFixture(scheduleToStart, startToClose, scheduleToClose, heartbeat model.Option[int64]) Fixture {
+	return Fixture{
+		MaximumAttempts:  1,
+		ScheduleToStart:  scheduleToStart,
+		StartToClose:     startToClose,
+		ScheduleToClose:  scheduleToClose,
+		HeartbeatTimeout: heartbeat,
+		Tick:             timerTick,
+		RetryInterval:    time.Second,
+	}
+}
+
+// shownWorld is the World of the effective settings a Describe shows, in ticks; an unset
+// timeout is absent.
+func shownWorld(t *testing.T, info *activitypb.ActivityExecutionInfo, tick time.Duration) core.World {
+	t.Helper()
+	ticks := func(d *durationpb.Duration) model.Option[int64] {
+		if d.AsDuration() <= 0 {
+			return model.None[int64]()
+		}
+		require.Zero(t, d.AsDuration()%tick, "%v is a whole number of ticks", d.AsDuration())
+		return model.Some(int64(d.AsDuration() / tick))
+	}
+	w, err := core.NewWorld(int64(info.GetRetryPolicy().GetMaximumAttempts()),
+		ticks(info.GetScheduleToStartTimeout()), ticks(info.GetStartToCloseTimeout()),
+		ticks(info.GetScheduleToCloseTimeout()), ticks(info.GetHeartbeatTimeout()))
+	require.NoError(t, err)
+	return w
+}
+
+// timer drives c to its timeout: Open, a checking Describe explained as SCHEDULED/1 that shows
+// the effective World, the poll when the World has one, then a Describe every timerPace until
+// the state changes. The changed read must be explained as TIMED_OUT/1 with c's timeout type,
+// and the steps its witness adds must include Deadline.tick with c's Expired fact and no other
+// expiry. A poll's delivery is never answered, so Close reports it outstanding.
+func (l *live) timer(t *testing.T, c timerCase) {
+	key := testcore.RandomizeStr("umpire-activity")
+	a := &Adapter{Namespace: l.ns, Fixture: c.fixture}
+	w, err := c.fixture.World()
+	require.NoError(t, err)
+	require.Equal(t, c.effective, w, "the fixture's World")
+	world := wire.WorldToProto(w)
+	tr := &waiting{Transport: l.tr}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+timerSlack)
+	defer cancel()
+
+	began := time.Now()
+	s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, world, a, tr, key, driver.Options{})
+	require.NoError(t, err)
+	checked := read(t, s, a, key, turn{phase: core.PhaseScheduled, attempt: 1})
+	require.Equal(t, w, shownWorld(t, checked.GetInfo(), c.fixture.Tick), "the server's effective settings")
+	armed, delivery := core.State{Phase: core.PhaseScheduled, Attempt: 1}, -1
+	if c.poll {
+		at, err := s.Step(poll1)
+		require.NoError(t, err)
+		require.False(t, s.Stopped(), "%+v", s.Result().Finding)
+		armed, delivery = core.State{Phase: core.PhaseStarted, Attempt: 1}, at.Call
+	}
+
+	ticks := max(w.ScheduleToStart.Or(0), w.StartToClose.Or(0), w.ScheduleToClose.Or(0), w.HeartbeatTimeout.Or(0))
+	tr.deadline = time.Now().Add(time.Duration(ticks)*c.fixture.Tick + timerSlack)
+	armedAt := time.Now()
+	var (
+		response *workflowservice.DescribeActivityExecutionResponse
+		shown    core.State
+		before   *judgev1.Explanation
+		after    *judgev1.Explanation
+	)
+	for reads := 0; ; reads++ {
+		time.Sleep(timerPace)
+		events := s.Result().Run.GetEvents()
+		before = events[len(events)-1].GetResponse().GetExplained()
+		response, shown, after = described(t, s, a, key)
+		if shown != armed {
+			t.Logf("%s: the state changed %s after the timer was armed, at read %d", c.name, time.Since(armedAt).Round(time.Millisecond), reads+1)
+			break
+		}
+	}
+	require.Equal(t, core.State{Phase: core.PhaseTimedOut, Attempt: 1}, shown)
+	failure := response.GetOutcome().GetFailure()
+	require.Equal(t, c.timeout, failure.GetTimeoutFailureInfo().GetTimeoutType(), "%v", failure)
+
+	require.NotNil(t, before)
+	require.GreaterOrEqual(t, len(after.GetSteps()), len(before.GetSteps()))
+	require.Equal(t, before.GetSteps(), after.GetSteps()[:len(before.GetSteps())], "the witness extends the previous one")
+	require.Equal(t, before.GetFacts(), after.GetFacts()[:len(before.GetFacts())], "the witness extends the previous one")
+	added, facts := after.GetSteps()[len(before.GetSteps()):], after.GetFacts()[len(before.GetFacts()):]
+	expired := model.FactsText([]model.Fact{core.ExpiredFact{Timeout: c.expired}})
+	var expiries []string
+	for i, step := range added {
+		if facts[i] != model.FactsText(nil) {
+			expiries = append(expiries, step+" "+facts[i])
+		}
+	}
+	require.Equal(t, []string{core.DeadlineTick{}.String() + " " + expired}, expiries, "the new steps %v", added)
+
+	r := s.Close()
+	t.Logf("%s: %d calls, counts %+v, %s", c.name, len(r.Calls), r.Counts, time.Since(began).Round(time.Millisecond))
+	if delivery < 0 {
+		require.Nil(t, r.Finding)
+	} else {
+		require.NotNil(t, r.Finding)
+		require.Equal(t, "correlation:outstanding", r.Finding.Kind, r.Finding.Message)
+		require.Equal(t, delivery, r.Finding.Call, r.Finding.Message)
+		require.Equal(t, 1, r.Counts.Outstanding)
+	}
+	corroborate(t, r, key)
+	l.runs[c.name] = r.Run
 }
 
 var (
@@ -371,9 +542,53 @@ func TestActivity(t *testing.T) {
 
 	t.Run("complete-instead-of-fail", l.control)
 
+	some, none := model.Some[int64], model.None[int64]()
+	effective := func(scheduleToStart, startToClose, scheduleToClose, heartbeat model.Option[int64]) core.World {
+		w, err := core.NewWorld(1, scheduleToStart, startToClose, scheduleToClose, heartbeat)
+		require.NoError(t, err)
+		return w
+	}
+	timers := []timerCase{
+		{
+			name:      "ScheduleToStartTimeout",
+			fixture:   timerFixture(some(1), some(3), none, none),
+			effective: effective(some(1), some(3), none, none),
+			timeout:   enumspb.TIMEOUT_TYPE_SCHEDULE_TO_START,
+			expired:   core.TimeoutTypeScheduleToStart,
+		},
+		{
+			name:      "StartToCloseTimeout",
+			fixture:   timerFixture(none, some(1), none, none),
+			effective: effective(none, some(1), none, none),
+			poll:      true,
+			timeout:   enumspb.TIMEOUT_TYPE_START_TO_CLOSE,
+			expired:   core.TimeoutTypeStartToClose,
+		},
+		{
+			name:      "HeartbeatTimeout",
+			fixture:   timerFixture(none, some(3), none, some(1)),
+			effective: effective(none, some(3), none, some(1)),
+			poll:      true,
+			timeout:   enumspb.TIMEOUT_TYPE_HEARTBEAT,
+			expired:   core.TimeoutTypeHeartbeat,
+		},
+		{
+			// Schedule-to-close supplies schedule-to-start and caps start-to-close.
+			name:      "ScheduleToCloseTimeout",
+			fixture:   timerFixture(none, some(3), some(2), none),
+			effective: effective(some(2), some(2), some(2), none),
+			poll:      true,
+			timeout:   enumspb.TIMEOUT_TYPE_SCHEDULE_TO_CLOSE,
+			expired:   core.TimeoutTypeScheduleToClose,
+		},
+	}
+	for _, c := range timers {
+		t.Run(c.name, func(t *testing.T) { l.timer(t, c) })
+	}
+
 	// Each healthy run's record is judged again from itself, with no call to the cluster.
 	t.Run("ReplayWithoutServer", func(t *testing.T) {
-		require.Len(t, l.runs, len(cases)+1, "every case and IdlePoll recorded its run")
+		require.Len(t, l.runs, len(cases)+1+len(timers), "every case, IdlePoll and every timer World recorded its run")
 		for name, run := range l.runs {
 			require.NotEmpty(t, run.GetEvents(), name)
 			require.Empty(t, judge.Replay(core.Model{}, wire.Codec{}, run), name)

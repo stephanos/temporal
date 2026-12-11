@@ -35,7 +35,7 @@ import (
 const ReviewedIRHash = "74ed404727de32d02fdea4c7379424ae74363ce82c9e9e2345304fabff5e2a04"
 
 // RealizeVersion names this mapping; bump N whenever the mapping changes.
-const RealizeVersion = "temporal-activity-adapter/2"
+const RealizeVersion = "temporal-activity-adapter/3"
 
 // The state fields a Describe shows, by their ids in the reviewed Model.
 const (
@@ -82,9 +82,37 @@ type Fixture struct {
 	RetryInterval time.Duration
 }
 
-// World is the fixture's Model World.
+// World is the fixture's Model World: the server's effective settings for its Start options
+// (chasm/lib/activity/validator.go). A schedule-to-close supplies an omitted schedule-to-start
+// and start-to-close and caps them when they are set, and start-to-close caps the heartbeat. A
+// standalone activity has no run timeout, so without a schedule-to-close the others stay as set.
 func (f Fixture) World() (core.World, error) {
-	return core.NewWorld(f.MaximumAttempts, f.ScheduleToStart, f.StartToClose, f.ScheduleToClose, f.HeartbeatTimeout)
+	if !f.StartToClose.IsSome() && !f.ScheduleToClose.IsSome() {
+		return core.World{}, fmt.Errorf("the fixture sets neither start_to_close nor schedule_to_close")
+	}
+	scheduleToStart, startToClose := f.ScheduleToStart, f.StartToClose
+	if f.ScheduleToClose.IsSome() {
+		scheduleToStart = capped(scheduleToStart.Or(0), f.ScheduleToClose)
+		startToClose = capped(startToClose.Or(0), f.ScheduleToClose)
+	}
+	heartbeat := f.HeartbeatTimeout
+	if n, ok := heartbeat.Get(); ok {
+		heartbeat = capped(n, startToClose)
+	}
+	return core.NewWorld(f.MaximumAttempts, scheduleToStart, startToClose, f.ScheduleToClose, heartbeat)
+}
+
+// capped is n ticks capped by bound, or bound when n is zero, as the server treats an unset
+// timeout.
+func capped(n int64, bound model.Option[int64]) model.Option[int64] {
+	b, ok := bound.Get()
+	switch {
+	case !ok:
+		return model.Some(n)
+	case n == 0:
+		return bound
+	}
+	return model.Some(min(n, b))
 }
 
 func (f Fixture) timeout(ticks model.Option[int64]) *durationpb.Duration {
