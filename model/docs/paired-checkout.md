@@ -25,5 +25,21 @@ edits are checked from the Umpire checkout.
 The Go code that imported the framework (`temporal/act`, `tools/canary` and the committed guest's
 module) is archived with it.
 
+## Activity conformance module
+
+[`model/conformance/activity`](../conformance/activity/README.md) is a nested Go module, so the
+root `go.mod` still names no Umpire module. It replaces Temporal with this checkout (`../../..`),
+`github.com/temporalio/umpire/hosts/go` with the sibling `../umpire/hosts/go`, and the Activity
+Model's generated Go with its git-ignored `gen/activity`. Run Go only from that module, with
+`GOWORK=off`. From this checkout:
+
+```sh
+mise -C ../umpire exec -- cargo run -q --manifest-path ../umpire/Cargo.toml -p umpire-cli -- \
+  gen-go model/python/activity.py --out model/conformance/activity/gen/activity \
+  --module temporal.local/umpire/activity
+(cd model/conformance/activity && \
+  GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./...)
+```
+
 CI support remains separate future work; local passing checks do not establish public CI
 compatibility.
