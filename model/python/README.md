@@ -175,6 +175,102 @@ TimedOut with their cause), the acknowledgement trace, and a late attempt-1 answ
 while attempt 2 runs. The Heartbeat trace needs its own World and runs in the `heartbeat`
 group (the command is in the file's docstring).
 
+## Refinement
+
+`protocol.py` declares `refines=Activity`, the relation's direction in Rust
+(`../feature/activity/refinement_checks.rs`: the protocol refines the feature). Its
+`@abstraction` ports `projection::feature_state`: `phase` from the lifecycle and terminal
+outcome, every budget under the feature's name, and no image of `retained_failure`. The Rust map
+is partial; this one is total, its last arm `TIMED_OUT`, and the check would report any state
+that needed it. There is no action map: Client actions correspond by `Actor.method`, and a System
+step (`Matching.poll`, `Deadline.tick`) either matches an `Activity` System step or stutters.
+
+`umpire check explore native protocol.py` reports the relation on the default World;
+`../python-checks/tests/refinement.rs` pins it on the twelve selected Worlds of
+`../shared/protocol/activity/tests.rs` at the Rust bound of 4096 states. Every one holds. The
+edges are the protocol's edges with the stale answers, and the stutters are exactly the rejected
+stale `Matching.poll` edges, which change nothing in either Model.
+
+| World | refinement Activity |
+| --- | --- |
+| 1/1,1,none,none | holds (22 edges, 0 stutters) |
+| 3/1,1,none,none | holds (252 edges, 30 stutters) |
+| 3/none,none,none,none | holds (141 edges, 18 stutters) |
+| 2/1,1,none,none | holds (107 edges, 9 stutters) |
+| 1/none,none,3,none | holds (53 edges, 0 stutters) |
+| 3/none,none,none,2 | holds (409 edges, 50 stutters) |
+| 3/3,3,3,3 | holds (1200 edges, 150 stutters) |
+| 2/1,1,1,1 | holds (72 edges, 6 stutters) |
+| 2/none,2,none,2 | holds (240 edges, 21 stutters) |
+| 3/3,1,3,none | holds (724 edges, 94 stutters) |
+| 2/none,3,3,2 | holds (507 edges, 45 stutters) |
+| 3/2,none,none,none | holds (186 edges, 24 stutters) |
+
+The Rust controls that edit the protocol state map or its graph are each one exact edit of
+`protocol.py`, pinned `refuted` with the action and kind of the reported failure:
+
+| Control | World | refuted at | kind |
+| --- | --- | --- | --- |
+| erased heartbeat budget (`@abstraction`) | 3/3,3,3,3 | `Matching.poll` | `no-abstract-step` |
+| defaulted spanning budget (`@abstraction`) | 3/3,3,3,3 | `Caller.request_cancel` | `no-abstract-step` |
+| countdown skips heartbeat | 3/3,3,3,3 | `Deadline.tick` | `no-abstract-step` |
+| heartbeat does not reset | 3/3,3,3,3 | `Worker.record_heartbeat` | `no-abstract-step` |
+| retry replenishes spanning budget | 3/3,1,3,none | `Worker.respond_failed` | `no-abstract-step` |
+| local expiry outranks spanning expiry | 3/3,3,3,3 | `Deadline.tick` | `no-abstract-step` |
+| retry outranks spanning expiry | 3/3,3,3,3 | `Deadline.tick` | `no-abstract-step` |
+| cancellation acknowledgement completes | 3/3,3,3,3 | `Worker.respond_canceled` | `no-abstract-step` |
+| rejection becomes acceptance | 3/3,3,3,3 | `Worker.respond_completed` | `outcome-differs` |
+| start at attempt two | 3/3,3,3,3 | start | `start-not-allowed` |
+
+A budget of four states cuts the exploration and the relation holds incomplete. In Rust, "local
+expiry outranks spanning expiry" differs by its fact; here it differs in state (the attempt
+retries where `Activity` times out), as "retry outranks spanning expiry" does. The relation
+checks rejection sets statically (`UMP825`), so "rejection becomes acceptance" narrows the stale
+answer's guard rather than dropping its `raise`: a stale completion is accepted and changes
+nothing. The erased budget passes `countdown.arm(None)`, because a bare `None` is refused as a
+constructor argument of `Activity(...)` (`UMP608`).
+
+Rust controls with no form here, because the Python relation has no action, outcome or fact map
+to edit:
+
+- **Tick stutter, Heartbeat stutter** (`refinement_checks.rs:115-124`): they map an action to a
+  stutter. Correspondence is by name, and only a System step can stutter.
+- **Wrong action projection** (`:130-136`): it maps `Fail { retryable }` to the other
+  `retryable`. Inputs correspond by name and value.
+- **Erased rejection outcome** (`:137-138`): it maps every outcome to accepted. Outcomes are
+  compared as they are.
+- **Swapped expiry fact** (`:125-129`): it needs facts, which the Models do not emit yet.
+
+### Seeded mutants
+
+`../python-checks/tests/mutants.rs` ports nineteen of the twenty protocol source-only mutants
+of `../shared/protocol/activity/mutants.rs`, each one exact edit of `protocol.py` in a named
+method that leaves every `@invariant` and progress claim as written. On the Rust harness's World
+(`3/3,2,3,2`) each mutant's reached graph differs from the healthy one, and the claims it
+refutes are pinned: every mutant refutes at least one law.
+
+| Mutant | refuted claims |
+| --- | --- |
+| `frozen-<budget>` (four) | `every_live_budget_descends` |
+| `uncleared-<budget>` (four) | `exact_budget_arming` |
+| `erased-queued-budget` | `exact_budget_arming`, `retry_rearms_queue_preserves_execution` |
+| `erased-execution-budget` | `heartbeat_resets_only_its_interval`, `exact_budget_arming` |
+| `erased-attempt-budget` | `exact_budget_arming` |
+| `erased-heartbeat-budget` | `exact_budget_arming` |
+| `wrong-retry-waiting-reset` | `retry_rearms_queue_preserves_execution` |
+| `replenished-spanning-budget` | `every_live_budget_descends`, `spanning_budget_never_increases` |
+| `wrong-heartbeat-reset` | `heartbeat_resets_only_its_interval` |
+| `wrong-global-priority` | `execution_expiry_dominates`, `positive_bounded_budgets` |
+| `wrong-local-priority` | `local_expiry_priority_retains_its_cause`, `positive_bounded_budgets` |
+| `wrong-pending-timeout-outcome` | `pending_expiry_is_not_acknowledgement`, `pending_failure_is_not_acknowledgement` |
+| `wrong-pending-failure-outcome` | `pending_failure_is_not_acknowledgement` |
+
+Deferred: `wrong-expiry-fact`, the twentieth, edits the `Expired` fact a Tick emits, and the
+Models emit no facts yet.
+
+An edit whose text no longer occurs exactly once fails its test, in both files, so a later edit
+of `protocol.py` cannot leave a control equal to the healthy source.
+
 ## Protocol counts
 
 One-off evidence, not pinned: the agreement check pins four of these Worlds. Native and TLC
@@ -201,7 +297,8 @@ self-loop of a stale `respond_completed` or `respond_failed`.
 ## Agreement check
 
 `../python-checks` is a small Cargo crate with its own workspace that depends only on the
-sibling framework's current crates. For each Model and World below it lowers the Model with
+sibling framework's current crates. It holds the refinement and mutant checks above and this
+agreement check. For each Model and World below it lowers the Model with
 the project's `lib/`, passes `validate()`, and pins the interpreter's reached states, edges and
 every claim's verdict (all hold). It also pins the edges without the stale `NOT_FOUND` answers
 against the Rust Model's count. Worlds are bound by field name. Under `UMPIRE_BACKENDS=require` TLC checks the emitted module
