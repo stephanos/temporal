@@ -13,7 +13,7 @@ from lib import countdown
 
 
 class TimeoutType(Enum):
-    """Temporal's `TimeoutType`, without its unspecified member."""
+    """Temporal's `TimeoutType`, without its unspecified member, in Rust's order."""
 
     SCHEDULE_TO_START = auto()
     START_TO_CLOSE = auto()

@@ -1,21 +1,20 @@
 //! Seeded source mutants of the protocol Model (fn-283.6, fn-332.1): the twenty protocol
 //! source-only mutants of `../shared/protocol/activity/mutants.rs`, each one exact edit of
-//! `protocol.py` ([`common::mutant_in`]) that leaves every `@invariant` and progress claim as
-//! written.
+//! `protocol.py` ([`common::mutant_in`]) that touches no claim line ([`claim_lines`]). A
+//! twenty-first, in `lib/deadlines.py`, swaps `StartToClose` and `Heartbeat` in `expiring`; the
+//! `deadlines` scenarios catch it.
 //!
 //! On the Rust harness's World, each mutant's reached graph differs from the healthy one (some
 //! edge, its facts included, is added or lost), and the claims it refutes are pinned. Every
-//! mutant but `wrong-expiry-fact` refutes at least one law; no claim reads a fact, so a scenario
-//! catches that one.
+//! mutant but `wrong-expiry-fact` refutes at least one law; no claim reads a fact, so scenarios
+//! catch that one.
 
 mod common;
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
-use std::fs;
-use std::path::Path;
+use std::ops::Range;
 
-use common::{bind, compile, mutant, mutant_in, source};
+use common::{bind, compile, failing, mutant, mutant_in, source};
 use umpire_native::{Interpreter, Verdict};
 
 /// The Rust harness's World (`mutants.rs:152`).
@@ -55,9 +54,78 @@ fn graph(source: &str) -> (BTreeSet<String>, Vec<String>, usize) {
     (edges, refuted, exploration.failures().len())
 }
 
-/// The laws as written: the source from the first `@invariant` on.
-fn laws(source: &str) -> &str {
-    &source[source.find("@invariant").unwrap_or_else(|| panic!("no @invariant"))..]
+/// The lines of `source` that state or serve a claim: every `assert` statement (the step claims
+/// and the preconditions), every `@property` and module-level function they read, and
+/// everything from the first `@invariant` on.
+fn claim_lines(source: &str) -> Vec<bool> {
+    let lines: Vec<&str> = source.lines().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let blank_or_deeper = |line: &str, own: usize| line.trim().is_empty() || indent(line) > own;
+    let mut claims = vec![false; lines.len()];
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        let trimmed = line.trim_start();
+        let end = if trimmed.starts_with("@invariant") {
+            Some(lines.len())
+        } else if trimmed.starts_with("assert ") {
+            // The statement runs until its brackets close.
+            let (mut opened, mut closed, mut end) = (0, 0, at);
+            loop {
+                opened += lines[end].matches(['(', '[', '{']).count();
+                closed += lines[end].matches([')', ']', '}']).count();
+                end += 1;
+                if closed >= opened || end == lines.len() {
+                    break Some(end);
+                }
+            }
+        } else if trimmed == "@property" || line.starts_with("def ") {
+            let own = indent(line);
+            let mut end = if trimmed == "@property" { at + 2 } else { at + 1 };
+            while end < lines.len() && blank_or_deeper(lines[end], own) {
+                end += 1;
+            }
+            while lines[end - 1].trim().is_empty() {
+                end -= 1;
+            }
+            Some(end)
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            claims[at..end].fill(true);
+            at = end;
+        } else {
+            at += 1;
+        }
+    }
+    claims
+}
+
+/// The lines of `healthy` that `mutated` replaces, by common prefix and suffix; empty for an
+/// insertion, which starts at the range's start.
+fn touched(healthy: &str, mutated: &str) -> Range<usize> {
+    let (old, new): (Vec<&str>, Vec<&str>) = (healthy.lines().collect(), mutated.lines().collect());
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    prefix..old.len() - suffix
+}
+
+/// Whether the edit from `healthy` to `mutated` leaves every claim line as written: it replaces
+/// none, and inserts nothing inside one.
+fn claims_untouched(healthy: &str, mutated: &str) -> bool {
+    let claims = claim_lines(healthy);
+    let range = touched(healthy, mutated);
+    if range.is_empty() {
+        let at = range.start;
+        return at == 0 || at >= claims.len() || !(claims[at - 1] && claims[at]);
+    }
+    !claims[range].contains(&true)
 }
 
 /// The twenty mutants, named as in Rust.
@@ -215,7 +283,7 @@ fn every_mutant_differs_from_the_healthy_graph_and_refutes_its_laws() {
     let pinned: Vec<&str> = REFUTED.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, pinned);
     for ((name, mutated), (_, expected)) in mutants.iter().zip(REFUTED) {
-        assert_eq!(laws(mutated), laws(&healthy), "{name}: laws changed");
+        assert!(claims_untouched(&healthy, mutated), "{name}: the edit touches a claim");
         let (changed, refuted, failures) = graph(mutated);
         assert_ne!(changed, edges, "{name}: the mutant agreed with the healthy graph");
         assert_eq!(
@@ -226,61 +294,61 @@ fn every_mutant_differs_from_the_healthy_graph_and_refutes_its_laws() {
     }
 }
 
-/// `wrong-expiry-fact` refutes no law, since no claim reads a fact; a scenario catches it. On the
-/// project's default World, the pending `StartToClose` expiry's `emits` fails on the mutant and
-/// passes on the healthy protocol.
+/// `wrong-expiry-fact` refutes no law, since no claim reads a fact; a scenario catches it. Over
+/// every group, only the pending `StartToClose` expiry's `emits` fails on it.
 #[test]
 fn a_scenario_fails_on_the_wrong_expiry_fact() {
-    let healthy = source("protocol");
-    let (_, mutated) = mutants(&healthy)
+    let (_, mutated) = mutants(&source("protocol"))
         .into_iter()
         .find(|(name, _)| name == "wrong-expiry-fact")
         .unwrap_or_else(|| panic!("no wrong-expiry-fact"));
-    let (status, healthy) = scenarios(&healthy);
-    assert_eq!(status, 0, "{healthy}");
-    let (status, report) = scenarios(&mutated);
-    assert_eq!(status, 1, "{report}");
-    let failed: Vec<&str> = report.lines().filter(|line| line.contains(": failed")).collect();
-    assert_eq!(failed.len(), 1, "{report}");
-    assert!(
-        failed[0].contains("tests_protocol.py::a_pending_start_to_close_expiry_times_out: failed"),
-        "{report}"
+    assert_eq!(
+        failing(&[("protocol.py", &mutated)]),
+        [
+            "tests_protocol.py::a_pending_start_to_close_expiry_times_out",
+            "tests_protocol.py::a_heartbeating_attempt_expires_start_to_close",
+            "tests_protocol.py::a_simultaneous_expiry_is_start_to_close_by_priority",
+        ]
     );
 }
 
-/// `umpire test` on a copy of the project whose `protocol.py` is `source`, run in-process on
-/// the protocol's scenarios: the exit status and the report.
-fn scenarios(source: &str) -> (u8, String) {
-    let root = common::project_root();
-    let copy =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("python-{:016x}", fxhash(source)));
-    fs::create_dir_all(copy.join("lib")).unwrap_or_else(|error| panic!("{error}"));
-    for file in ["pyproject.toml", "activity.py", "tests_protocol.py"] {
-        fs::copy(root.join(file), copy.join(file))
-            .unwrap_or_else(|error| panic!("{file}: {error}"));
+/// The guard refuses an edit of a step claim, of a property a claim reads, of the protocol's
+/// `cause` and of an invariant, and admits an edit of an action's effect.
+#[test]
+fn the_claim_guard_refuses_edits_of_claims() {
+    let healthy = source("protocol");
+    for (original, replacement) in [
+        (", \"heartbeat resets only its interval\"", ", \"heartbeat resets\""),
+        ("            and self.attempt_budget is None\n", ""),
+        ("        return Failure.HEARTBEAT\n", "        return Failure.START_TO_CLOSE\n"),
+        ("        assert 1 <= self.attempt <= World.maximum_attempts\n", ""),
+    ] {
+        let edited = mutant(&healthy, original, replacement);
+        assert!(!claims_untouched(&healthy, &edited), "{original:?}");
     }
-    for entry in fs::read_dir(root.join("lib")).unwrap_or_else(|error| panic!("{error}")) {
-        let path = entry.unwrap_or_else(|error| panic!("{error}")).path();
-        if path.extension().is_some_and(|extension| extension == "py") {
-            let name = path.file_name().unwrap_or_else(|| panic!("{}", path.display()));
-            fs::copy(&path, copy.join("lib").join(name)).unwrap_or_else(|error| panic!("{error}"));
-        }
-    }
-    fs::write(copy.join("protocol.py"), source).unwrap_or_else(|error| panic!("{error}"));
-    let file = copy.join("tests_protocol.py");
-    let args = [OsString::from("test"), file.into_os_string()];
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    let status = umpire_cli::run(args, &mut stdout, &mut stderr);
-    let report =
-        format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
-    (status, report)
+    let effect =
+        mutant_in(&healthy, "def retry(", "def close(", "self.attempt += 1", "self.attempt += 0");
+    assert!(claims_untouched(&healthy, &effect));
 }
 
-/// A stable name for one source's copy.
-fn fxhash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    })
+/// `lib/deadlines.py` with `StartToClose` and `Heartbeat` swapped in `expiring`'s priority. Both
+/// Models' `tick` and claims read the same order, so no claim refutes it and the refinement
+/// still holds; the simultaneous-expiry scenarios of both Models fail on it.
+#[test]
+fn the_simultaneous_expiry_scenarios_fail_on_a_swapped_priority() {
+    let swapped = mutant(
+        &common::read("lib/deadlines.py"),
+        "    if countdown.expired(start_to_close):\n        return TimeoutType.START_TO_CLOSE\n    if countdown.expired(heartbeat):\n        return TimeoutType.HEARTBEAT\n",
+        "    if countdown.expired(heartbeat):\n        return TimeoutType.HEARTBEAT\n    if countdown.expired(start_to_close):\n        return TimeoutType.START_TO_CLOSE\n",
+    );
+    assert_eq!(failing(&[]), Vec::<String>::new(), "the healthy project");
+    assert_eq!(
+        failing(&[("lib/deadlines.py", &swapped)]),
+        [
+            "tests_activity.py::a_simultaneous_expiry_is_start_to_close_by_priority",
+            "tests_protocol.py::a_simultaneous_expiry_is_start_to_close_by_priority",
+        ]
+    );
 }
 
 /// A mutant whose text a later edit of `protocol.py` removed fails rather than equal the

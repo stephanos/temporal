@@ -114,6 +114,13 @@ does not record the cause. In `tests_activity.py` and `tests_protocol.py`, the d
 asserts the StartToClose fact with `emits`, and the `deadlines` group (its World is in each
 file's docstring: StartToClose 3, Heartbeat 2) shows a missed heartbeat expiring first, a
 heartbeating attempt expiring StartToClose, and a simultaneous expiry decided by priority.
+Both Models read the order from `expiring`, so their claims cannot tell a wrong order from a right
+one; the `deadlines` group is what guards it. `../python-checks/tests/scenarios.rs` runs every
+group on its World through `umpire test` in-process (the table is `GROUPS` in
+`tests/common/mod.rs`), and `mutants.rs` pins that an `expiring` with StartToClose and Heartbeat
+swapped fails exactly the two simultaneous-expiry scenarios. The test files import `Expired` and
+`TimeoutType` through their Model's module, since a test file may import from that module only
+(`UMP803`).
 
 The four budgets stay separate fields with plain helper calls. A `DeadlineSet` bundling them
 with their tick, clear and laws waits for fn-328 Components: a library function may not assign
@@ -176,7 +183,9 @@ postconditions that judge every action are step invariants (`terminal_is_final`,
 `execution_expiry_dominates`, `local_expiry_priority_retains_its_cause` and
 `pending_expiry_is_not_acknowledgement` on `tick`. The Rust nested `if` of
 `local_expiry_priority_retains_its_cause` becomes the property `due`, the expiry the next Tick
-selects by `lib/deadlines.py`'s priority, and `cause`, the failure that expiry retains.
+selects by `lib/deadlines.py`'s priority, and `due_cause`, the failure that expiry retains
+through the module function `cause`. The claim reads `due_cause` because the subset narrows an
+optional only in a local or a field, not in `before(self).due`.
 
 The World admits each present timeout from one to three ticks (`between(1, MAX_TICKS)`), so
 a present-zero budget is refused by the World bounds, and an absent timeout (`none`) stays
@@ -253,8 +262,8 @@ A budget of four states cuts the exploration and the relation holds incomplete. 
 "local expiry outranks spanning expiry" by its fact; here the check meets its state first (the
 attempt retries with a StartToClose fact where `Activity` times out). "Swapped expiry fact"
 reports a Heartbeat expiry as StartToClose: it reaches `Activity`'s state and differs in its
-fact alone. Rust reports that as "emits different facts", and fn-332.1 asked for
-`facts-differ`, but that kind belongs to a Client step: a `Deadline.tick` edge that no
+fact alone. Rust reports that as "emits different facts"; here `facts-differ` belongs to a
+Client step (fn-332.1's acceptance was amended to match): a `Deadline.tick` edge that no
 `Activity` System step matches, facts included, is `no-abstract-step`, whose message shows the
 same state change with the two facts (pinned). The relation
 checks rejection sets statically (`UMP825`), so "rejection becomes acceptance" narrows the stale
@@ -276,7 +285,9 @@ edit:
 
 `../python-checks/tests/mutants.rs` ports the twenty protocol source-only mutants of
 `../shared/protocol/activity/mutants.rs`, each one exact edit of `protocol.py` in a named method
-that leaves every `@invariant` and progress claim as written. On the Rust harness's World
+that touches no claim line: no `assert` statement, no `@property` or module function a claim
+reads, and nothing from the first `@invariant` on (`claim_lines`, itself tested against edits of
+each kind). On the Rust harness's World
 (`3/3,2,3,2`) each mutant's reached graph, facts included, differs from the healthy one, and the
 claims it refutes are pinned. The two priority mutants skip a budget at `tick`'s call to
 `expiring` (a never-expired `1` in its place), as the Rust ones skip a branch.
@@ -294,13 +305,15 @@ claims it refutes are pinned. The two priority mutants skip a budget at `tick`'s
 | `wrong-heartbeat-reset` | `heartbeat_resets_only_its_interval` |
 | `wrong-global-priority` | `execution_expiry_dominates`, `positive_bounded_budgets` |
 | `wrong-local-priority` | `local_expiry_priority_retains_its_cause`, `positive_bounded_budgets` |
-| `wrong-expiry-fact` | none: a scenario catches it |
+| `wrong-expiry-fact` | none: three scenarios catch it |
 | `wrong-pending-timeout-outcome` | `pending_expiry_is_not_acknowledgement`, `pending_failure_is_not_acknowledgement` |
 | `wrong-pending-failure-outcome` | `pending_failure_is_not_acknowledgement` |
 
 `wrong-expiry-fact` reports a StartToClose expiry as Heartbeat. No claim reads a fact, so it
-refutes no law; on the default World the scenario `a_pending_start_to_close_expiry_times_out`
-fails on it, and the harness runs `umpire test` in-process on a copy of the project to pin that.
+refutes no law. Over every scenario group, exactly the protocol's three StartToClose expiries
+fail on it: `a_pending_start_to_close_expiry_times_out` (default World) and the `deadlines`
+group's heartbeating and simultaneous expiries. The harness runs `umpire test` in-process on a
+copy of the project to pin that.
 
 An edit whose text no longer occurs exactly once fails its test, in both files, so a later edit
 of `protocol.py` cannot leave a control equal to the healthy source.
@@ -332,8 +345,8 @@ were recounted natively after the late-heartbeat input, as for the Activity Mode
 ## Agreement check
 
 `../python-checks` is a small Cargo crate with its own workspace that depends only on the
-sibling framework's current crates. It holds the refinement and mutant checks above and this
-agreement check. For each Model and World below it lowers the Model with
+sibling framework's current crates. It holds the refinement, mutant and scenario checks above
+and this agreement check. For each Model and World below it lowers the Model with
 the project's `lib/`, passes `validate()`, and pins the interpreter's reached states, edges and
 every claim's verdict (all hold). It also pins the edges without the stale `NOT_FOUND` answers
 against the Rust Model's count. Worlds are bound by field name. Under `UMPIRE_BACKENDS=require` TLC checks the emitted module

@@ -61,6 +61,17 @@ class Failure(Enum):
     HEARTBEAT = auto()
 
 
+def cause(expiry: TimeoutType) -> Failure:
+    """The failure an expiry retains."""
+    if expiry == TimeoutType.SCHEDULE_TO_CLOSE:
+        return Failure.SCHEDULE_TO_CLOSE
+    if expiry == TimeoutType.START_TO_CLOSE:
+        return Failure.START_TO_CLOSE
+    if expiry == TimeoutType.HEARTBEAT:
+        return Failure.HEARTBEAT
+    return Failure.SCHEDULE_TO_START
+
+
 class World:
     """Exact effective parameters; `None` is an absent timeout and zero is not admitted."""
 
@@ -191,15 +202,15 @@ class Protocol(Model, world=World, refines=Activity):
             heartbeat=self.heartbeat_budget,
             schedule_to_start=self.queued_budget,
         )
-        if expiry is not None:
-            self.retained_failure = self.cause(expiry)
-            emit(Expired(timeout=expiry))
         if expiry == TimeoutType.SCHEDULE_TO_CLOSE:
             self.close(Terminal.TIMED_OUT)
         elif expiry == TimeoutType.START_TO_CLOSE or expiry == TimeoutType.HEARTBEAT:
             self.attempt_expired()
         elif expiry == TimeoutType.SCHEDULE_TO_START:
             self.close(Terminal.TIMED_OUT)
+        if expiry is not None:
+            self.retained_failure = cause(expiry)
+            emit(Expired(timeout=expiry))
         assert self.closed or countdown.descends(
             self.execution_budget, before(self).execution_budget
         ), "every live budget descends"
@@ -213,7 +224,7 @@ class Protocol(Model, world=World, refines=Activity):
         assert (
             before(self).due is None
             or before(self).due == TimeoutType.SCHEDULE_TO_CLOSE
-            or self.retained_failure == self.cause(before(self).due)
+            or self.retained_failure == before(self).due_cause
         ), "local expiry priority retains its cause"
         assert (
             not before(self).cancellation_pending
@@ -310,21 +321,17 @@ class Protocol(Model, world=World, refines=Activity):
             return Phase.CANCELED
         return Phase.TIMED_OUT
 
+    @property
+    def due_cause(self) -> Failure:
+        """The failure the next Tick's expiry retains, `NONE` when none is due."""
+        expiry = self.due
+        if expiry is None:
+            return Failure.NONE
+        return cause(expiry)
+
     def stale(self, attempt: int) -> bool:
         """An open execution addressed at another attempt."""
         return not self.closed and attempt != self.attempt
-
-    def cause(self, expiry: TimeoutType | None) -> Failure:
-        """The failure an expiry retains."""
-        if expiry == TimeoutType.SCHEDULE_TO_CLOSE:
-            return Failure.SCHEDULE_TO_CLOSE
-        if expiry == TimeoutType.START_TO_CLOSE:
-            return Failure.START_TO_CLOSE
-        if expiry == TimeoutType.HEARTBEAT:
-            return Failure.HEARTBEAT
-        if expiry == TimeoutType.SCHEDULE_TO_START:
-            return Failure.SCHEDULE_TO_START
-        return Failure.NONE
 
     def attempt_expired(self) -> None:
         if not self.cancellation_pending and self.attempt < World.maximum_attempts:

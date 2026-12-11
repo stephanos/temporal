@@ -7,8 +7,10 @@
 #![allow(dead_code, reason = "each test binary uses a subset")]
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use umpire_frontend::{Compiled, ModulePath, Project};
 use umpire_ir::{self as ir, SourceFile, WorldBinding, validate};
@@ -21,6 +23,12 @@ pub const WORLD_FIELDS: [&str; 5] = [
     "schedule_to_close",
     "heartbeat_timeout",
 ];
+
+/// The project file at `path`, relative to its root.
+pub fn read(path: &str) -> String {
+    let path = project_root().join(path);
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
 
 /// The source of the project's Model file `module`.
 pub fn source(module: &str) -> String {
@@ -113,6 +121,77 @@ pub fn mutant_in(
     assert!(start < stop, "{begin:?} does not precede {end:?}");
     let region = mutant(&source[start..stop], original, replacement);
     format!("{}{region}{}", &source[..start], &source[stop..])
+}
+
+/// Every scenario group of the project: its test file, its group, the World it needs (`None`
+/// for the project default), and how many tests it passes.
+pub const GROUPS: [(&str, &str, Option<&str>, usize); 5] = [
+    ("tests_activity.py", "regression", None, 7),
+    ("tests_activity.py", "deadlines", Some("3/none,3,none,2"), 3),
+    ("tests_protocol.py", "regression", None, 4),
+    ("tests_protocol.py", "heartbeat", Some("2/none,none,none,1"), 2),
+    ("tests_protocol.py", "deadlines", Some("3/none,3,none,2"), 3),
+];
+
+/// `umpire test`, run in-process on `group` of `file` under `world`, in a copy of the project
+/// with each `(path, source)` of `edits` written over its file: the exit status and the report.
+pub fn scenarios(
+    edits: &[(&str, &str)],
+    file: &str,
+    group: &str,
+    world: Option<&str>,
+) -> (u8, String) {
+    static COPIES: AtomicUsize = AtomicUsize::new(0);
+    let root = project_root();
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "python-{}-{}",
+        std::process::id(),
+        COPIES.fetch_add(1, Ordering::Relaxed)
+    ));
+    for directory in ["", "lib"] {
+        fs::create_dir_all(copy.join(directory)).unwrap_or_else(|error| panic!("{error}"));
+        for entry in fs::read_dir(root.join(directory)).unwrap_or_else(|error| panic!("{error}")) {
+            let path = entry.unwrap_or_else(|error| panic!("{error}")).path();
+            let name = path.file_name().unwrap_or_else(|| panic!("{}", path.display()));
+            let kept = path.extension().is_some_and(|extension| extension == "py")
+                || name == "pyproject.toml";
+            if kept && path.is_file() {
+                fs::copy(&path, copy.join(directory).join(name))
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            }
+        }
+    }
+    for (path, source) in edits {
+        fs::write(copy.join(path), source).unwrap_or_else(|error| panic!("{path}: {error}"));
+    }
+    let mut args = vec![OsString::from("test"), OsString::from("--group"), OsString::from(group)];
+    if let Some(world) = world {
+        let (attempts, timeouts) = world.split_once('/').unwrap_or_else(|| panic!("{world}"));
+        let values = std::iter::once(attempts).chain(timeouts.split(','));
+        for (field, value) in WORLD_FIELDS.into_iter().zip(values) {
+            args.push(OsString::from("--world"));
+            args.push(OsString::from(format!("{field}={value}")));
+        }
+    }
+    args.push(copy.join(file).into_os_string());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let status = umpire_cli::run(args, &mut stdout, &mut stderr);
+    let report =
+        format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    (status, report)
+}
+
+/// The tests that fail, as `file::name`, over every group of [`GROUPS`] with `edits` applied.
+pub fn failing(edits: &[(&str, &str)]) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (file, group, world, _) in GROUPS {
+        let (_, report) = scenarios(edits, file, group, world);
+        for line in report.lines().filter(|line| line.contains(": failed")) {
+            let name = line.rsplit('/').next().unwrap_or(line);
+            failed.push(name.split(": failed").next().unwrap_or(name).to_owned());
+        }
+    }
+    failed
 }
 
 pub fn project_root() -> PathBuf {
