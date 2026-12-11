@@ -100,7 +100,8 @@ adapter refuses them as plan entries.
 
 Each case is `driver.Open`, then a Describe that must be explained as `SCHEDULED/1`, then one
 `Step` per plan entry, each followed by a Describe. Every Describe must be OK and judged as exactly
-one explained event. Each case requires its counts, no finding, every Describe and delivering
+one explained event. A failure answer must likewise be one explained, accepted event whose
+evidence is the planned entry, since `retryable` does not show in a `FAILED` read. Each case requires its counts, no finding, every Describe and delivering
 poll naming the case's activity id and the run id Start returned, and an observe-only replay of
 its calls (`driver.Observe`, with a fresh adapter) that skips none and gives one run with an equal
 record, counts and finding.
@@ -124,7 +125,7 @@ a closed port, and `ProvisionFailure` provisions a namespace that already exists
 `complete-instead-of-fail` runs the FailNonRetryable plan, its healthy baseline, over a test
 transport that sends `RespondActivityTaskCompleted` with the failure answer's token and answers
 the driver an OK failure response. Its first finding must be `unexplained`, at the Describe that
-shows `COMPLETED`; observe-only replay of its calls must report the same finding.
+shows `COMPLETED`, with the same activity id and run id checks as a case; observe-only replay of its calls must report the same finding.
 
 `ReplayWithoutServer` judges each case's recorded `umpire.judge.v1.Run` again with
 `judge.Replay` over the generated Model and requires no mismatch. It calls no server, and needs

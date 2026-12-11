@@ -142,6 +142,30 @@ func read(t *testing.T, s *driver.Session[core.World, core.State], a *Adapter, k
 	}
 }
 
+// propose takes e's turn. A failure answer must be judged as one explained event whose
+// evidence is e, accepted: a retryable and a non-retryable failure can both end in FAILED, so
+// the Describe after it does not tell them apart.
+func propose(t *testing.T, s *driver.Session[core.World, core.State], e model.Entry) {
+	t.Helper()
+	events := len(s.Result().Run.GetEvents())
+	_, err := s.Step(e)
+	require.NoError(t, err, "%v", e)
+	require.False(t, s.Stopped(), "%v: %+v", e, s.Result().Finding)
+	if _, ok := e.(core.WorkerRespondFailed); !ok {
+		return
+	}
+	run := s.Result().Run
+	require.Len(t, run.GetEvents(), events+1, "%v: the answer is judged as one event", e)
+	answer := run.GetEvents()[events]
+	require.NotNil(t, answer.GetResponse().GetExplained(), "%v: the answer's event is explained", e)
+	evidence := answer.GetReach().GetEvidence()
+	require.Len(t, evidence, 1, "%v", e)
+	planned, err := entryProto(e)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(planned, evidence[0].GetEntry()), "planned %v, evidence %v", planned, evidence[0].GetEntry())
+	require.True(t, proto.Equal(accepted, evidence[0].GetOutcome()), "%v: %v", e, evidence[0].GetOutcome())
+}
+
 // corroborate requires every Describe and every delivering poll of r to name the case's
 // activity id and the run id its Start returned.
 func corroborate(t *testing.T, r *driver.Result, key string) {
@@ -183,9 +207,7 @@ func (l *live) drive(t *testing.T, c activityCase) *driver.Result {
 		if step.before != nil {
 			step.before(t)
 		}
-		_, err := s.Step(step.entry)
-		require.NoError(t, err, "%v", step.entry)
-		require.False(t, s.Stopped(), "%v: %+v", step.entry, s.Result().Finding)
+		propose(t, s, step.entry)
 		read(t, s, a, key, step)
 	}
 	r := s.Close()
@@ -214,15 +236,13 @@ func (l *live) control(t *testing.T) {
 	s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, world, a, completeInsteadOfFail{l.tr}, key, driver.Options{})
 	require.NoError(t, err)
 	read(t, s, a, key, turn{phase: core.PhaseScheduled, attempt: 1})
-	_, err = s.Step(poll1)
-	require.NoError(t, err)
+	propose(t, s, poll1)
 	read(t, s, a, key, turn{phase: core.PhaseStarted, attempt: 1})
-	_, err = s.Step(core.WorkerRespondFailed{Retryable: false, Attempt: 1})
-	require.NoError(t, err)
-	require.Nil(t, s.Result().Finding, "the substituted answer is explained as a failure")
+	propose(t, s, core.WorkerRespondFailed{Retryable: false, Attempt: 1})
 	at, err := s.Read(a.Reads(key)[0])
 	require.NoError(t, err)
 	r := s.Close()
+	corroborate(t, r, key)
 
 	require.NotNil(t, r.Finding, "the control survived")
 	require.Equal(t, "unexplained", r.Finding.Kind, r.Finding.Message)
