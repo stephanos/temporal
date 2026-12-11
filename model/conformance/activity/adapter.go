@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	activitypb "go.temporal.io/api/activity/v1"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	failurepb "go.temporal.io/api/failure/v1"
@@ -34,12 +35,13 @@ import (
 const ReviewedIRHash = "74ed404727de32d02fdea4c7379424ae74363ce82c9e9e2345304fabff5e2a04"
 
 // RealizeVersion names this mapping; bump N whenever the mapping changes.
-const RealizeVersion = "temporal-activity-adapter/1"
+const RealizeVersion = "temporal-activity-adapter/2"
 
 // The state fields a Describe shows, by their ids in the reviewed Model.
 const (
-	fieldPhase   uint32 = 26
-	fieldAttempt uint32 = 27
+	fieldPhase           uint32 = 26
+	fieldAttempt         uint32 = 27
+	fieldCancelRequested uint32 = 28
 )
 
 const (
@@ -327,34 +329,43 @@ func (a *Adapter) observeStart(c driver.Call, o driver.Observation) (driver.Obse
 	return o, nil
 }
 
-// phaseOf maps Describe's status and run state to the Model's phase.
-func phaseOf(status enumspb.ActivityExecutionStatus, run enumspb.PendingActivityState) (core.Phase, bool) {
-	switch status {
+// project maps Describe's status, run state and attempt to the Model's phase, attempt and
+// cancel_requested; the budgets are not shown. A pending cancellation is only ever observed
+// while an attempt runs: the server cancels an activity without one at once.
+func project(info *activitypb.ActivityExecutionInfo) (core.State, bool) {
+	s := core.State{Attempt: int64(info.GetAttempt())}
+	switch info.GetStatus() {
 	case enumspb.ACTIVITY_EXECUTION_STATUS_RUNNING:
-		switch run {
+		switch info.GetRunState() {
 		case enumspb.PENDING_ACTIVITY_STATE_SCHEDULED:
-			return core.PhaseScheduled, true
-		case enumspb.PENDING_ACTIVITY_STATE_STARTED, enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED:
-			return core.PhaseStarted, true
+			s.Phase = core.PhaseScheduled
+		case enumspb.PENDING_ACTIVITY_STATE_STARTED:
+			s.Phase = core.PhaseStarted
+		case enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED:
+			s.Phase, s.CancelRequested = core.PhaseStarted, true
+		default:
+			return core.State{}, false
 		}
 	case enumspb.ACTIVITY_EXECUTION_STATUS_COMPLETED:
-		return core.PhaseCompleted, true
+		s.Phase = core.PhaseCompleted
 	case enumspb.ACTIVITY_EXECUTION_STATUS_FAILED:
-		return core.PhaseFailed, true
+		s.Phase = core.PhaseFailed
 	case enumspb.ACTIVITY_EXECUTION_STATUS_CANCELED:
-		return core.PhaseCanceled, true
+		s.Phase = core.PhaseCanceled
 	case enumspb.ACTIVITY_EXECUTION_STATUS_TIMED_OUT:
-		return core.PhaseTimedOut, true
+		s.Phase = core.PhaseTimedOut
+	default:
+		return core.State{}, false
 	}
-	return 0, false
+	return s, true
 }
 
-// current is the phase and attempt fields of a state with phase p and attempt n, as the
-// generated wire encodes them.
-func current(p core.Phase, n int64) *judgev1.Current {
+// current is the projected fields of s, as the generated wire encodes them.
+func current(s core.State) *judgev1.Current {
 	var fields []*irv1.Binding
-	for _, f := range wire.StateToProto(core.State{Phase: p, Attempt: n}).GetFields() {
-		if f.GetId() == fieldPhase || f.GetId() == fieldAttempt {
+	for _, f := range wire.StateToProto(s).GetFields() {
+		switch f.GetId() {
+		case fieldPhase, fieldAttempt, fieldCancelRequested:
 			fields = append(fields, f)
 		}
 	}
@@ -374,7 +385,7 @@ func tick() (*judgev1.HiddenActions, error) {
 // Deadline.tick steps before the state it shows.
 func (a *Adapter) observeDescribe(r *workflowservice.DescribeActivityExecutionResponse, o driver.Observation) (driver.Observation, error) {
 	info := r.GetInfo()
-	p, ok := phaseOf(info.GetStatus(), info.GetRunState())
+	s, ok := project(info)
 	if !ok {
 		return unrepresentable(o, fmt.Sprintf("status %v run state %v has no phase", info.GetStatus(), info.GetRunState())), nil
 	}
@@ -383,7 +394,7 @@ func (a *Adapter) observeDescribe(r *workflowservice.DescribeActivityExecutionRe
 		return o, err
 	}
 	o.Event = &judgev1.Event{Projection: &judgev1.Event_Reach{Reach: &judgev1.Reach{
-		MatchFields: current(p, int64(info.GetAttempt())),
+		MatchFields: current(s),
 		Hidden:      hidden,
 	}}}
 	return o, nil

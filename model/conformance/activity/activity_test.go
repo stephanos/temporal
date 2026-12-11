@@ -7,6 +7,7 @@ import (
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	chasmactivity "go.temporal.io/server/chasm/lib/activity"
 	"go.temporal.io/server/common/dynamicconfig"
@@ -58,6 +59,8 @@ type turn struct {
 	entry   model.Entry
 	phase   core.Phase
 	attempt int64
+	// retry is the closed outcome's retry state; unspecified is not checked.
+	retry enumspb.RetryState
 	// before runs ahead of the entry.
 	before func(t *testing.T)
 }
@@ -76,20 +79,48 @@ type live struct {
 	tr  *Transport
 }
 
-// read sends the Describe and requires it OK, explained, and showing phase and attempt.
-func read(t *testing.T, s *driver.Session[core.World, core.State], a *Adapter, key string, phase core.Phase, attempt int64) {
+// read sends the Describe and requires it OK, judged as exactly one explained event, and
+// showing the turn's phase and attempt with no pending cancellation.
+func read(t *testing.T, s *driver.Session[core.World, core.State], a *Adapter, key string, want turn) {
 	t.Helper()
+	events := len(s.Result().Run.GetEvents())
 	at, err := s.Read(a.Reads(key)[0])
 	require.NoError(t, err)
 	r := s.Result()
 	require.Nil(t, r.Finding, "the Describe is explained")
+	require.Len(t, r.Run.GetEvents(), events+1, "the Describe is judged as one event")
+	require.NotNil(t, r.Run.GetEvents()[events].GetResponse().GetExplained(), "the Describe's event is explained")
 	c := r.Calls[at.Call]
 	require.Zero(t, c.Code, "the Describe is OK: %s", c.Message)
-	info := c.Response.(*workflowservice.DescribeActivityExecutionResponse).GetInfo()
-	p, ok := phaseOf(info.GetStatus(), info.GetRunState())
+	response := c.Response.(*workflowservice.DescribeActivityExecutionResponse)
+	info := response.GetInfo()
+	shown, ok := project(info)
 	require.True(t, ok, "status %v run state %v", info.GetStatus(), info.GetRunState())
-	require.Equal(t, phase, p, "status %v run state %v", info.GetStatus(), info.GetRunState())
-	require.EqualValues(t, attempt, info.GetAttempt())
+	require.Equal(t, core.State{Phase: want.phase, Attempt: want.attempt}, shown, "status %v run state %v", info.GetStatus(), info.GetRunState())
+	if want.retry != enumspb.RETRY_STATE_UNSPECIFIED {
+		require.Equal(t, want.retry, response.GetOutcome().GetRetryState())
+	}
+}
+
+// corroborate requires every Describe and every delivering poll of r to name the case's
+// activity id and the run id its Start returned.
+func corroborate(t *testing.T, r *driver.Result, key string) {
+	t.Helper()
+	run := r.Calls[0].Response.(*workflowservice.StartActivityExecutionResponse).GetRunId()
+	for i, c := range r.Calls {
+		switch response := c.Response.(type) {
+		case *workflowservice.DescribeActivityExecutionResponse:
+			require.Equal(t, run, response.GetRunId(), "call %d", i)
+			require.Equal(t, run, response.GetInfo().GetRunId(), "call %d", i)
+			require.Equal(t, key, response.GetInfo().GetActivityId(), "call %d", i)
+		case *workflowservice.PollActivityTaskQueueResponse:
+			if len(response.GetTaskToken()) == 0 {
+				continue
+			}
+			require.Equal(t, run, response.GetActivityRunId(), "call %d", i)
+			require.Equal(t, key, response.GetActivityId(), "call %d", i)
+		}
+	}
 }
 
 // drive runs c through a Session: Open, a checking Describe explained as SCHEDULED/1, then
@@ -107,7 +138,7 @@ func (l *live) drive(t *testing.T, c activityCase) *driver.Result {
 	began := time.Now()
 	s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, world, a, l.tr, key, driver.Options{})
 	require.NoError(t, err)
-	read(t, s, a, key, core.PhaseScheduled, 1)
+	read(t, s, a, key, turn{phase: core.PhaseScheduled, attempt: 1})
 	for _, step := range c.turns {
 		if step.before != nil {
 			step.before(t)
@@ -115,12 +146,13 @@ func (l *live) drive(t *testing.T, c activityCase) *driver.Result {
 		_, err := s.Step(step.entry)
 		require.NoError(t, err, "%v", step.entry)
 		require.False(t, s.Stopped(), "%v: %+v", step.entry, s.Result().Finding)
-		read(t, s, a, key, step.phase, step.attempt)
+		read(t, s, a, key, step)
 	}
 	r := s.Close()
 	t.Logf("%s: %d calls, counts %+v, %s", c.name, len(r.Calls), r.Counts, time.Since(began).Round(time.Millisecond))
 	require.Nil(t, r.Finding)
 	require.Equal(t, c.counts, r.Counts)
+	corroborate(t, r, key)
 
 	observed, err := driver.Observe(core.Model{}, wire.Codec{}, world, &Adapter{Namespace: l.ns, Fixture: c.fixture}, r.Calls, driver.Options{})
 	require.NoError(t, err)
@@ -164,7 +196,7 @@ func TestActivity(t *testing.T) {
 			fixture: fixture(1),
 			turns: []turn{
 				{entry: poll1, phase: core.PhaseStarted, attempt: 1},
-				{entry: core.WorkerRespondFailed{Retryable: true, Attempt: 1}, phase: core.PhaseFailed, attempt: 1},
+				{entry: core.WorkerRespondFailed{Retryable: true, Attempt: 1}, phase: core.PhaseFailed, attempt: 1, retry: enumspb.RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED},
 			},
 			counts: driver.Counts{Accepted: 1, Deliveries: 1, Reads: 3},
 		},
@@ -173,7 +205,7 @@ func TestActivity(t *testing.T) {
 			fixture: fixture(1),
 			turns: []turn{
 				{entry: poll1, phase: core.PhaseStarted, attempt: 1},
-				{entry: core.WorkerRespondFailed{Retryable: false, Attempt: 1}, phase: core.PhaseFailed, attempt: 1},
+				{entry: core.WorkerRespondFailed{Retryable: false, Attempt: 1}, phase: core.PhaseFailed, attempt: 1, retry: enumspb.RETRY_STATE_NON_RETRYABLE_FAILURE},
 			},
 			counts: driver.Counts{Accepted: 1, Deliveries: 1, Reads: 3},
 		},
@@ -248,8 +280,11 @@ func TestActivity(t *testing.T) {
 
 	t.Run("ProvisionFailure", func(t *testing.T) {
 		// The namespace testcore registered for this test exists already.
+		ctx, done := context.WithTimeout(context.Background(), 30*time.Second)
+		defer done()
 		err := provision(ctx, t, env, env.Namespace().String())
-		require.Error(t, err)
+		var exists *serviceerror.NamespaceAlreadyExists
+		require.ErrorAs(t, err, &exists)
 		t.Logf("run error: %v", err)
 	})
 }

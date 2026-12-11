@@ -66,6 +66,15 @@ func TestProjection(t *testing.T) {
 	require.False(t, matches(t, a, describe(running, enumspb.PENDING_ACTIVITY_STATE_STARTED, 1))(start), "the wrong phase")
 	require.False(t, matches(t, a, describe(running, scheduled, 2))(start), "the right phase and the wrong attempt")
 
+	started := core.State{Phase: core.PhaseStarted, Attempt: 1}
+	pending := core.State{Phase: core.PhaseStarted, Attempt: 1, CancelRequested: true}
+	showsStarted := matches(t, a, describe(running, enumspb.PENDING_ACTIVITY_STATE_STARTED, 1))
+	showsPending := matches(t, a, describe(running, enumspb.PENDING_ACTIVITY_STATE_CANCEL_REQUESTED, 1))
+	require.True(t, showsStarted(started))
+	require.False(t, showsStarted(pending), "STARTED shows no pending cancellation")
+	require.True(t, showsPending(pending))
+	require.False(t, showsPending(started), "CANCEL_REQUESTED shows a pending cancellation")
+
 	completed := core.State{Phase: core.PhaseCompleted, Attempt: 2}
 	require.True(t, matches(t, a, describe(enumspb.ACTIVITY_EXECUTION_STATUS_COMPLETED, enumspb.PENDING_ACTIVITY_STATE_UNSPECIFIED, 2))(completed))
 	require.False(t, matches(t, a, describe(enumspb.ACTIVITY_EXECUTION_STATUS_FAILED, enumspb.PENDING_ACTIVITY_STATE_UNSPECIFIED, 2))(completed))

@@ -31,14 +31,17 @@ module) is archived with it.
 root `go.mod` still names no Umpire module. It replaces Temporal with this checkout (`../../..`),
 `github.com/temporalio/umpire/hosts/go` with the sibling `../umpire/hosts/go`, and the Activity
 Model's generated Go with its git-ignored `gen/activity`. Run Go only from that module, with
-`GOWORK=off`. From this checkout:
+`GOWORK=off`. From this checkout (`mise -C` runs in the Umpire checkout, so every path is
+absolute, and the tests run only after generation succeeds):
 
 ```sh
-mise -C ../umpire exec -- cargo run -q --manifest-path ../umpire/Cargo.toml -p umpire-cli -- \
-  gen-go model/python/activity.py --out model/conformance/activity/gen/activity \
-  --module temporal.local/umpire/activity
-(cd model/conformance/activity && \
-  GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./...)
+temporal=$(pwd -P) umpire=$(cd ../umpire && pwd -P)
+mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p umpire-cli -- \
+  gen-go "$temporal/model/python/activity.py" \
+  --out "$temporal/model/conformance/activity/gen/activity" \
+  --module temporal.local/umpire/activity &&
+  cd "$temporal/model/conformance/activity" &&
+  GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./...
 ```
 
 CI support remains separate future work; local passing checks do not establish public CI
