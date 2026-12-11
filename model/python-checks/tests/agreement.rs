@@ -11,14 +11,15 @@
 //!   reached states and the same verdict per claim. Each such case writes TLC's output and the
 //!   comparison to `model/python/.umpire/evidence/agreement/<case>.txt`.
 //!
-//! A World is written as in [`common`].
+//! A World is written as in [`common`]. The Update Model has no World and no stale answers, so its
+//! case binds none and its edge count is the same with and without them.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
 
-use common::{bind, framework_root, lower, project_root};
+use common::{bind_world, framework_root, lower, project_root};
 use umpire_compare::{Class, Tlc, TlcOutcome, Verdict, check};
 use umpire_ir::model_hash;
 use umpire_native::Interpreter;
@@ -73,44 +74,63 @@ const PROTOCOL: Model = Model {
     ],
 };
 
+const UPDATE: Model = Model {
+    module: "update",
+    claims: &[
+        "an_accepted_update_fails_when_the_workflow_closes",
+        "a_task_failure_spares_an_accepted_update",
+        "a_cleared_update_gets_an_error",
+        "clear_skips_a_settled_or_provisionally_aborted_update",
+        "transient_states_stay_inside_a_call",
+        "settled_is_final",
+        "acceptance_is_written_once",
+        "acceptance_outlives_early_errors",
+    ],
+};
+
 #[test]
 fn activity_default() {
-    agree(&ACTIVITY, "3/1,1,none,none", 21, 168, 96);
+    agree(&ACTIVITY, Some("3/1,1,none,none"), 21, 168, 96);
 }
 
 #[test]
 fn activity_all_three() {
-    agree(&ACTIVITY, "3/3,3,3,3", 87, 1347, 747);
+    agree(&ACTIVITY, Some("3/3,3,3,3"), 87, 1347, 747);
 }
 
 #[test]
 fn activity_short_attempt_under_global() {
-    agree(&ACTIVITY, "3/3,1,3,none", 45, 570, 306);
+    agree(&ACTIVITY, Some("3/3,1,3,none"), 45, 570, 306);
 }
 
 #[test]
 fn activity_heartbeat_only() {
-    agree(&ACTIVITY, "3/none,none,none,2", 27, 276, 156);
+    agree(&ACTIVITY, Some("3/none,none,none,2"), 27, 276, 156);
 }
 
 #[test]
 fn protocol_default() {
-    agree(&PROTOCOL, "2/1,1,none,none", 23, 116, 80);
+    agree(&PROTOCOL, Some("2/1,1,none,none"), 23, 116, 80);
 }
 
 #[test]
 fn protocol_all_three() {
-    agree(&PROTOCOL, "3/3,3,3,3", 90, 1350, 750);
+    agree(&PROTOCOL, Some("3/3,3,3,3"), 90, 1350, 750);
 }
 
 #[test]
 fn protocol_no_waiting_deadline() {
-    agree(&PROTOCOL, "2/none,3,3,2", 59, 552, 372);
+    agree(&PROTOCOL, Some("2/none,3,3,2"), 59, 552, 372);
 }
 
 #[test]
 fn protocol_short_attempt_under_global() {
-    agree(&PROTOCOL, "3/3,1,3,none", 69, 818, 442);
+    agree(&PROTOCOL, Some("3/3,1,3,none"), 69, 818, 442);
+}
+
+#[test]
+fn update_default() {
+    agree(&UPDATE, None, 115, 487, 487);
 }
 
 /// A Model file of the project and the names of its claims, every one expected to hold.
@@ -119,12 +139,12 @@ struct Model {
     claims: &'static [&'static str],
 }
 
-/// Checks `model` on `world`: the pinned counts and verdicts, and TLC's agreement when required.
-/// `rust_edges` is the edge count without the stale answers.
-fn agree(model: &Model, world: &str, states: usize, edges: usize, rust_edges: usize) {
-    let label = format!("{} {world}", model.module);
+/// Checks `model` on `world` (`None` for a Model without one): the pinned counts and verdicts,
+/// and TLC's agreement when required. `rust_edges` is the edge count without the stale answers.
+fn agree(model: &Model, world: Option<&str>, states: usize, edges: usize, rust_edges: usize) {
+    let label = format!("{} {}", model.module, world.unwrap_or("default"));
     let lowered = lower(model.module);
-    let binding = bind(&lowered, world);
+    let binding = bind_world(&lowered, world);
 
     let interpreter = Interpreter::new(&lowered, &binding)
         .unwrap_or_else(|error| panic!("{label}: run error: {error:?}"));
@@ -167,7 +187,11 @@ fn agree(model: &Model, world: &str, states: usize, edges: usize, rust_edges: us
     let hash = model_hash(&lowered).map_or_else(|_| panic!("canonical"), |hash| hash.to_string());
     let directory = project_root().join(".umpire/evidence/agreement");
     fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
-    let file = directory.join(format!("{}-{}.txt", model.module, world.replace(['/', ','], "_")));
+    let file = directory.join(format!(
+        "{}-{}.txt",
+        model.module,
+        world.unwrap_or("default").replace(['/', ','], "_")
+    ));
     let evidence = format!("{label} ({hash})\n{}==== comparison ====\n{summary}", checked.evidence);
     fs::write(&file, evidence).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
     let tlc = &checked.run;

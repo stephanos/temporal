@@ -2,7 +2,8 @@
 //! string bound by field name, and the exact source edits of the seeded controls.
 //!
 //! A World is written `maximum_attempts/schedule_to_start,start_to_close,schedule_to_close,
-//! heartbeat_timeout` ([`WORLD_FIELDS`]), with `none` for an absent timeout.
+//! heartbeat_timeout` ([`WORLD_FIELDS`]), with `none` for an absent timeout. The Update Model has
+//! no World, and binds none ([`bind_world`]).
 
 #![allow(dead_code, reason = "each test binary uses a subset")]
 
@@ -76,6 +77,17 @@ pub fn bind(model: &ir::Model, world: &str) -> WorldBinding {
     WorldBinding { values }
 }
 
+/// [`bind`] for a Model with a World, and the empty binding for one without (`None`).
+pub fn bind_world(model: &ir::Model, world: Option<&str>) -> WorldBinding {
+    match world {
+        Some(world) => bind(model, world),
+        None => {
+            assert!(model.world.is_none(), "the Model has a World: bind one");
+            WorldBinding { values: Vec::new() }
+        }
+    }
+}
+
 /// `none`, or an integer, wrapped in `some` for an optional field.
 fn value(text: &str, optional: bool) -> ir::Value {
     use ir::option_value::Kind as O;
@@ -125,12 +137,13 @@ pub fn mutant_in(
 
 /// Every scenario group of the project: its test file, its group, the World it needs (`None`
 /// for the project default), and how many tests it passes.
-pub const GROUPS: [(&str, &str, Option<&str>, usize); 5] = [
+pub const GROUPS: [(&str, &str, Option<&str>, usize); 6] = [
     ("tests_activity.py", "regression", None, 7),
     ("tests_activity.py", "deadlines", Some("3/none,3,none,2"), 3),
     ("tests_protocol.py", "regression", None, 4),
     ("tests_protocol.py", "heartbeat", Some("2/none,none,none,1"), 2),
     ("tests_protocol.py", "deadlines", Some("3/none,3,none,2"), 3),
+    ("tests_update.py", "regression", None, 13),
 ];
 
 /// `umpire test`, run in-process on `group` of `file` under `world`, in a copy of the project

@@ -8,13 +8,17 @@
 //! edge, its facts included, is added or lost), and the claims it refutes are pinned. Every
 //! mutant but `wrong-expiry-fact` refutes at least one law; no claim reads a fact, so scenarios
 //! catch that one.
+//!
+//! The Update Model's four seeded mutants (fn-332.2) are each one exact edit of `update.py`. Each
+//! one's graph differs from the healthy one, and each refutes a named claim or fails a named
+//! scenario of `tests_update.py`; both are pinned.
 
 mod common;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use common::{bind, compile, failing, mutant, mutant_in, source};
+use common::{bind_world, compile, failing, mutant, mutant_in, source};
 use umpire_native::{Interpreter, Verdict};
 
 /// The Rust harness's World (`mutants.rs:152`).
@@ -23,9 +27,18 @@ const WORLD: &str = "3/3,2,3,2";
 /// The reached graph of `source` as `protocol.py` on [`WORLD`]: every edge rendered with its
 /// states, inputs, outcome and facts, the refuted claims and the number of step failures.
 fn graph(source: &str) -> (BTreeSet<String>, Vec<String>, usize) {
-    let document = compile("protocol", source).into_document();
+    explored("protocol", source, Some(WORLD))
+}
+
+/// [`graph`] of `source` as the project module `module` on `world` (`None`: no World).
+fn explored(
+    module: &str,
+    source: &str,
+    world: Option<&str>,
+) -> (BTreeSet<String>, Vec<String>, usize) {
+    let document = compile(module, source).into_document();
     let model = document.model.as_ref().unwrap_or_else(|| panic!("no Model"));
-    let interpreter = Interpreter::new(model, &bind(model, WORLD))
+    let interpreter = Interpreter::new(model, &bind_world(model, world))
         .unwrap_or_else(|error| panic!("run error: {error:?}"));
     let exploration =
         interpreter.explore(Interpreter::BUDGET).unwrap_or_else(|error| panic!("{error:?}"));
@@ -357,4 +370,89 @@ fn the_simultaneous_expiry_scenarios_fail_on_a_swapped_priority() {
 #[should_panic(expected = "the mutated text occurs 0 times, not once")]
 fn a_mutant_whose_text_no_longer_occurs_fails() {
     mutant(&source("protocol"), "no such line\n", "");
+}
+
+/// The Update Model's mutants: each is one exact edit of `update.py` in the method named.
+fn update_mutants(healthy: &str) -> Vec<(&'static str, String)> {
+    [
+        (
+            "unguarded-rollback",
+            "def restore(",
+            "def transient_states_stay_inside_a_call(",
+            "        if self.phase == guard:\n            self.phase = e.prev\n",
+            "        if self.phase == guard or self.phase != guard:\n            self.phase = e.prev\n",
+        ),
+        (
+            "reversed-commit",
+            "def commit(",
+            "def rollback(",
+            "            at = i\n            if at < len(self.effects):\n",
+            "            at = len(self.effects) - 1 - i\n            if at >= 0:\n",
+        ),
+        (
+            "immediate-abort-accepted",
+            "def abort_accepted(",
+            "def clear(",
+            "buffered=True",
+            "buffered=False",
+        ),
+        (
+            "clear-aborts-provisionally-aborted",
+            "def abort_result(",
+            "def settle(",
+            "        if self.phase in UNABORTABLE:\n",
+            "        if reason == AbortReason.REGISTRY_CLEARED and self.phase == State.PROVISIONALLY_ABORTED:\n            return CLEARED\n        if self.phase in UNABORTABLE:\n",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, begin, end, original, replacement)| {
+        (name, mutant_in(healthy, begin, end, original, replacement))
+    })
+    .collect()
+}
+
+/// What each Update mutant refutes, and the scenarios of `tests_update.py` it fails.
+const UPDATE_KILLS: [(&str, &[&str], &[&str]); 4] = [
+    ("unguarded-rollback", &["settled_is_final"], &[]),
+    (
+        "reversed-commit",
+        &[],
+        &[
+            "tests_update.py::accept_and_respond_commit_in_registration_order",
+            "tests_update.py::accept_then_abort_accepted_commit_a_failure",
+        ],
+    ),
+    (
+        "immediate-abort-accepted",
+        &[],
+        &[
+            "tests_update.py::accept_then_abort_accepted_commit_a_failure",
+            "tests_update.py::a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent",
+        ],
+    ),
+    (
+        "clear-aborts-provisionally-aborted",
+        &["clear_skips_a_settled_or_provisionally_aborted_update"],
+        &["tests_update.py::a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent"],
+    ),
+];
+
+#[test]
+fn every_update_mutant_differs_and_is_caught() {
+    let healthy = source("update");
+    let (edges, refuted, failures) = explored("update", &healthy, None);
+    assert_eq!((refuted.len(), failures), (0, 0), "the healthy Model: {refuted:?}");
+    let mutants = update_mutants(&healthy);
+    for ((name, mutated), (pinned, laws, scenarios)) in mutants.iter().zip(UPDATE_KILLS) {
+        assert_eq!(*name, pinned);
+        let (changed, refuted, failures) = explored("update", mutated, None);
+        assert_ne!(changed, edges, "{name}: the mutant agreed with the healthy graph");
+        let laws: Vec<String> = laws.iter().map(|claim| (*claim).to_owned()).collect();
+        assert_eq!((refuted, failures), (laws, 0), "{name}: refuted claims");
+        let failed: Vec<String> = failing(&[("update.py", mutated)])
+            .into_iter()
+            .filter(|test| test.starts_with("tests_update.py::"))
+            .collect();
+        assert_eq!(failed, scenarios, "{name}: failed scenarios");
+    }
 }
