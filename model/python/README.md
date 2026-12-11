@@ -370,7 +370,7 @@ make -C temporal model-python-validate   # with required TLC, about 1 min
 | Protocol | 3/3,3,3,3 | 90 | 1350 | 750 |
 | Protocol | 2/none,3,3,2 | 59 | 552 | 372 |
 | Protocol | 3/3,1,3,none | 69 | 818 | 442 |
-| Update | none | 115 | 487 | 487 (no stale answers) |
+| Update | none | 137 | 636 | 636 (no stale answers) |
 
 A World is `maximum_attempts/schedule_to_start,start_to_close,schedule_to_close,heartbeat_timeout`.
 States are the same with and without the stale answers.
@@ -379,11 +379,11 @@ States are the same with and without the stale answers.
 
 `update.py` models one Workflow Update in one Update Registry lifetime, authored from
 `service/history/workflow/update` at Temporal `836249e751` (fn-332.2). The fn-304.2 port served
-as a checklist only. The Update starts absent. `admit` creates it, and `clear` ends the lifetime,
-after which only `rollback` is enabled. The Model has 416 lines after `umpire fmt`, above the
-250-line target: about 140 are the enums, Records and constants that name the server's states,
-reasons and results, and the rest are the Go calls, the replay callbacks with their Go guards,
-and the claims.
+as a checklist only. The Update starts absent. `admit` creates it, and `clear` or
+`force_terminate` ends the lifetime, after which only `rollback` is enabled. The Model has 468
+lines after `umpire fmt`, above the 250-line target. About 140 of them are the enums, Records and
+constants that name the server's states, reasons and results, and about 40 are `reported`, the
+row-by-row transcription of `reasonStateMatrix` that the abort claims read.
 
 ### Observation map
 
@@ -395,21 +395,15 @@ are merged.
 | `phase` | The server `state`: the `to-state` of the last `update state change` line that the package logs at `Debug` through `WithLogger` (`util.go:111`). |
 | `resident` | `Registry.Len() == 1`. Not `Find`, which can build a completed handle from the store. |
 | `client` | `WaitLifecycleStage(ctx, UNSPECIFIED, 0)` on the original `*Update`. It returns a stage (ADMITTED, ACCEPTED), an outcome kind (worker success or failure, a rejection, or `AcceptedUpdateCompletedWorkflowFailure`) or an error kind (`AbortedByServerErr`, `AbortedByWorkflowClosingErr`, `consts.ErrWorkflowClosing`, `workflowTaskFailErr`). |
-| `accepted_events` | The number of `UpdateAccepted` events in the fake store's committed history. An event is durable only after `Apply`, and it survives completion and abort. |
-| `effects` | The pending callback pairs in registration order, recorded by an `EventStore` wrapper that delegates to `effect.Buffer`. Each entry has the call that registered it, the logged `from-state` its rollback restores, and what its commit reports to `client`. An acceptance reports ACCEPTED. A rejection or a response reports its outcome kind; the response's kind is taken from the fake store's `AddWorkflowExecutionUpdateCompletedEvent` hook. An abort reports the `reasonStateMatrix` entry for its reason and logged `from-state`. |
+| `accepted_events` | The number of `UpdateAccepted` events in the fake store's committed history. An event is durable only after `Apply`, and each acceptance in a committed buffer counts once. Events survive completion and abort. |
+| `effects` | The pending callback pairs in registration order, recorded by an `EventStore` wrapper that delegates to `effect.Buffer`. Each entry has the call that registered it, the logged `from-state` its rollback restores, and what its commit reports to `client`. An admission reports ADMITTED and an acceptance ACCEPTED. A rejection or a response reports its outcome kind; the response's kind is taken from the fake store's `AddWorkflowExecutionUpdateCompletedEvent` hook. An abort reports the `reasonStateMatrix` entry for its reason and logged `from-state`. |
 | `can_add_event` | The fake store's `CanAddEvent()`. |
-| `cleared` | Whether the driver has called `Registry.Clear`. |
+| `cleared` | Whether the driver has called `Registry.Clear`, directly or through `forceTerminateWorkflow`. |
 
-`phase` reads the server state as the package logs it, so the Model keeps two states that never
-show up between calls:
-
-- `ProvisionallyAdmitted`: the Update API admits over `effect.Immediate`, so admission logs
-  `Created → ProvisionallyAdmitted → Admitted` inside one `Admit` call.
-- `ProvisionallyCompletedAfterAccepted`: `:682` and `:696` assign it without `setState`. It is set
-  and left inside one commit replay, and appears in the log only as the `from-state` of the next
-  callback's transition.
-
-The invariant `transient_states_stay_inside_a_call` checks both.
+`ProvisionallyCompletedAfterAccepted` never shows between calls: `:682` and `:696` assign it
+without `setState`, and the next callback of the same replay leaves it. It appears in the log
+only as a `from-state`. The invariant `commit_local_state_stays_inside_a_commit` checks this.
+`ProvisionallyAdmitted` shows only after a buffered admission (`admit(immediate=False)`).
 
 Facts:
 
@@ -420,89 +414,110 @@ Facts:
   aborts the Update. A call that returns an error and changes nothing (`checkStateSet`, `:832`) is
   a rejection with `INVALID_ARGUMENT`.
 
-### Actions and claims
+### Package calls and caller sequences
 
-| Action | Go | Guards that come from the callers |
+The actions are calls of the package. Some guards come from the callers, which fix when a call is
+made; the table cites them. The Model admits some sequences that the package's Go tests make but
+no server caller does. The scenarios mark these as "package".
+
+| Action | Go | What the callers add |
 | --- | --- | --- |
-| `Caller.admit` | `FindOrCreate` + `Admit` over `effect.Immediate` (`updateworkflow/api.go:167`) | |
+| `Caller.admit(immediate)` | `FindOrCreate` + `Admit` | The Update API admits over `effect.Immediate` (`updateworkflow/api.go:167`), and only on a running workflow (`:121`). A buffered admission and a closed-store admission are package paths (`update_test.go:140-175`). |
 | `History.send` | `Registry.Send`, Admitted to Sent | |
-| `Worker.accept`, `reject`, `respond(success)` | `OnProtocolMessage`; a closed store aborts every message but a rejection (`:536`) | |
-| `History.abort(reason)` | `Registry.Abort` over `effect.Immediate`, for WorkflowCompleted, WorkflowContinuing and WorkflowTaskFailed | no buffered effects (`respondworkflowtaskcompleted/api.go:506-510`, `:739`) |
-| `History.abort_accepted` | `AbortAccepted(WorkflowCompleted, effects)` | the store is closed (`api.go:487`; `CanAddEvent` is `IsWorkflowExecutionRunning`, `workflow/util.go:243`) |
+| `Worker.accept`, `reject`, `respond(success)` | `OnProtocolMessage`; a closed store aborts every message but a rejection (`:536`) | An `INVALID_ARGUMENT` makes the handler fail the task (`workflow_task_completed_handler.go:431`), so the caller rolls back and then aborts with WorkflowTaskFailed (`api.go:505-510`). The Model also allows a commit after a rejected message; that sequence is package-only. |
+| `History.abort(reason)` | `Registry.Abort` over `effect.Immediate`, for WorkflowCompleted, WorkflowContinuing and WorkflowTaskFailed | No buffered effects: callers run it after `Cancel` (`api.go:506-510`), after a fresh persist (`:739`), or outside the workflow-task transaction. |
+| `History.abort_accepted` | `AbortAccepted(WorkflowCompleted, effects)` | Only on a closed store (`api.go:487`; `CanAddEvent` is `IsWorkflowExecutionRunning`, `workflow/util.go:243`). |
 | `History.clear` | `ContextImpl.Clear` (`context.go:174`, from the persistence-error defer at `:900`), so `Registry.Clear` with RegistryCleared | |
+| `History.force_terminate` | `forceTerminateWorkflow` (`context.go:1583`): `Registry.Abort(WorkflowCompleted)` at once, then `Clear` | It runs inside `UpdateWorkflowExecutionAsActive` on a history or mutable-state size limit, with the task's buffer still pending, and only while the workflow runs (`:1589`). The handler then rolls back (`api.go:703`). |
 | `History.commit`, `rollback` | `Buffer.Apply` (`api.go:747`), `Buffer.Cancel` (`api.go:703`) | |
 | `History.close_workflow` | `CanAddEvent` becomes false, one way | |
 
 The claims, each citing its Go line in the source:
 
 - `settled_is_final`: Completed and Aborted stay.
-- `acceptance_is_written_once`: at most one durable acceptance event, never removed.
-- `an_accepted_update_fails_when_the_workflow_closes`,
-  `a_task_failure_spares_an_accepted_update`, `a_cleared_update_gets_an_error` and
-  `clear_skips_a_settled_or_provisionally_aborted_update`: an abort's result follows
-  `reasonStateMatrix` by reason and phase.
+- `acceptance_is_written_once`: at most one durable acceptance event, never removed. Each
+  committed acceptance counts, so two writes in one transaction would refute it.
+- `an_abort_reports_its_reason_state_matrix_entry`,
+  `a_terminated_update_reports_its_reason_state_matrix_entry` and
+  `a_cleared_update_reports_aborted_by_server_unless_accepted`: after an immediate abort, `client`
+  equals `reported(reason, phase before, client before)`. That function is `reasonStateMatrix`
+  transcribed row by row, independently of the Model's `abort_result`, with `WaitLifecycleStage`'s
+  fall-through on `registryClearedErr` (`:189`, `:230`).
+- `a_task_failure_spares_an_accepted_update` and
+  `clear_skips_a_settled_or_provisionally_aborted_update`: the matrix's empty rows change nothing.
 - `acceptance_outlives_early_errors`: once acceptance is committed, `client` reports ACCEPTED or
   an outcome, never ADMITTED or an error.
-- `transient_states_stay_inside_a_call`, above.
+- `commit_local_state_stays_inside_a_commit`, above.
 
-All eight hold. Native and TLC agree on 115 states and every verdict ([Agreement
-check](#agreement-check)); the graph has 487 edges and depth 7. `effects` holds at most three
-callbacks. The Model reaches two, and an append past the bound would be a step failure. The
-planned four would unroll `commit` into 4,096 branches, and the emitted module would exhaust TLC's
-default 512 MB heap while it is parsed.
+All nine hold. Native and TLC agree on 137 states and every verdict ([Agreement
+check](#agreement-check)); the graph has 636 edges and depth 7. `effects` holds at most three
+callbacks, and the Model reaches three: `accept → respond → close_workflow → respond` queues
+ACCEPT, RESPOND and the trailing response's ABORT. A fourth would be a step failure. The planned
+bound of four would unroll `commit` past what TLC's default 512 MB heap parses.
 
 ### Where the code differs from the plan
 
 The plan was revised twice, but in each case below the server code differs from it, and the Model
 follows the code:
 
-- **Admission is not buffered.** `updateworkflow/api.go:167` passes `effect.Immediate`, so
-  there is no provisional admission to roll back, and a closed-store admission aborts at once
-  rather than queueing its abort. The planned scenario "rollback of a provisional admission" is
-  not a server path. `tests_update.py` rolls back acceptances from Admitted and from Sent.
+- **The Update API admits over `effect.Immediate`** (`updateworkflow/api.go:167`) and never on a
+  closed run (`:121`). `admit(immediate)` keeps both forms of the package call. The buffered
+  admission and its rollback are package paths, and so is closed-store admission.
 - **`AbortAccepted` runs only on a closed store** (`api.go:487`). The scenarios therefore close
   the workflow before `abort_accepted`, as in
   `Sent → accept → close_workflow → abort_accepted → clear → rollback`.
-- **`Registry.Abort` runs between transactions.** Its callers run it after `Cancel`, after a
-  fresh persist, or outside RespondWorkflowTaskCompleted.
+- **`Registry.Abort` runs between transactions**, except inside `forceTerminateWorkflow`, which
+  `force_terminate` models.
 - Line drift from the plan: `AbortAccepted` is at `api.go:488` (planned `:483`), `effects.Cancel`
   at `:703` (planned `:698` and `:702`), and the `Clear` defer at `context.go:900` (planned `:898`).
 
 ### What the Model shows about the server
 
-- After the persistence-error trace, a waiter on the detached handle is never woken. `Clear`
-  skips the provisionally aborted Update (`abort_reason.go:48`), and the rollback restores Sent
-  on a handle that no registry holds. Neither future is set, so `client` stays ADMITTED; a waiter
-  for ACCEPTED or COMPLETED waits until its own timeout. A cleared Sent Update, by contrast,
-  returns `AbortedByServerErr` at once and is retried.
-- `Registry.Abort` does not call `onComplete`, so an aborted Update stays in the registry
-  (`resident`) until `Clear`. A closed-store admission leaves such a handle, and a second
-  `admit` finds it and changes nothing.
-- A rejection reads as COMPLETED with the rejection failure, not REJECTED, because
+- **Current server behaviour, pinned as such: the persistence-error trace leaves a waiter
+  hanging.** `Clear` skips the provisionally aborted Update (`abort_reason.go:48`), and the
+  rollback restores Sent on a handle that no registry holds. Neither future is set, so `client`
+  stays ADMITTED. A waiter for ACCEPTED or COMPLETED gets ADMITTED at its soft timeout, or a
+  context error at its deadline, and no caller cleanup wakes it. A cleared Sent Update, by
+  contrast, returns `AbortedByServerErr` at once and is retried. The Codex review of fn-332.2
+  confirmed this in production. The scenario
+  `a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent` pins it and changes if the
+  server is fixed, for example by rolling back before the registry aborts.
+- **A size-limit termination ends with an abort failure.** On the force-terminate path, an
+  acceptance that is never persisted ends Aborted, with `AcceptedUpdateCompletedWorkflowFailure`
+  and no durable acceptance event.
+- **An aborted Update stays in the registry.** `Registry.Abort` and an aborting commit do not
+  call `onComplete`, so the Update stays resident until `Clear`. A second `admit` finds it and
+  changes nothing.
+- **A rejection reads as COMPLETED** with the rejection failure, not REJECTED, because
   `WaitLifecycleStage` checks the outcome future first (`:174`).
-- A cleared accepted Update reports ACCEPTED, and keeps reporting it: its outcome future holds
-  `registryClearedErr`, which `:189` and `:230` let fall through to the ACCEPTED stage.
+- **A cleared accepted Update keeps reporting ACCEPTED** (`:189`, `:230` fall through on
+  `registryClearedErr`).
 
 ### Scenarios and mutants
 
-`tests_update.py` holds the named server paths that `.3` drives. `../python-checks/tests/scenarios.rs`
-runs them in the `regression` group (13 tests). `../python-checks/tests/mutants.rs` seeds four
-mutants, each one exact edit of `update.py`. Every mutant's graph differs from the healthy one,
-and what it refutes and which scenarios it fails are pinned:
+`tests_update.py` holds the 21 named paths that `.3` drives; package-only ones are marked.
+`../python-checks/tests/scenarios.rs` runs them in the `regression` group.
+`../python-checks/tests/mutants.rs` seeds seven mutants, each one exact edit of `update.py`. Every
+mutant's graph differs from the healthy one, each refutes a claim or fails a scenario, and both
+are pinned:
 
 | Mutant | refuted claims | failed scenarios |
 | --- | --- | --- |
-| `unguarded-rollback` | `settled_is_final` | none |
-| `reversed-commit` | none | `accept_and_respond_commit_in_registration_order`, `accept_then_abort_accepted_commit_a_failure` (the order of the `Settled` facts) |
+| `unguarded-rollback` | `settled_is_final` | `a_size_limit_termination_aborts_an_unpersisted_acceptance` |
+| `reversed-commit` | none | `accept_and_respond_commit_in_registration_order`, `accept_then_abort_accepted_commit_a_failure`, `a_trailing_response_after_close_queues_three_callbacks` |
 | `immediate-abort-accepted` | none | `accept_then_abort_accepted_commit_a_failure`, `a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent` |
-| `clear-aborts-provisionally-aborted` | `clear_skips_a_settled_or_provisionally_aborted_update` | `a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent` |
+| `clear-aborts-provisionally-aborted` | `clear_skips_a_settled_or_provisionally_aborted_update`, `a_cleared_update_reports_aborted_by_server_unless_accepted` | `a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent` |
+| `swapped-close-errors` (WorkflowCompleted and WorkflowContinuing errors swapped) | `an_abort_reports_its_reason_state_matrix_entry`, `a_terminated_update_reports_its_reason_state_matrix_entry` | four: closed-store admission and acceptance, and the two Sent-update aborts |
+| `cleared-update-keeps-its-stage` (a cleared Sent Update still reports ADMITTED) | `a_cleared_update_reports_aborted_by_server_unless_accepted`, `an_abort_reports_its_reason_state_matrix_entry` | `clearing_a_sent_update_aborts_it_by_server`, `a_failed_task_aborts_an_unsent_update_by_server` |
+| `acceptance-written-twice` (each committed acceptance writes two events) | `acceptance_is_written_once` | seven scenarios that commit an acceptance |
 
-A reversed commit ends in the same state as the healthy one, and only the order of its facts
-tells them apart.
+`reversed-commit` changes no claim's verdict. The order of its facts, and the end state of the
+three-callback trace, tell it apart.
 
 ### Not modelled
 
 Several Updates, or a second registry lifetime (send order, `Clear` across ids); the in-flight,
 size and total limits and `checkLimits`; the continue-as-new suggestion; `AttachCallbacks` and
 the pending callbacks; `TryResurrect`; `RejectUnprocessed`; `Find`'s store-built completed
-handle; request validation; blocking waits and their timeouts; Lean.
+handle; request validation; blocking waits and their timeouts; the transaction-size
+termination after a failed persist (`api.go:715-739`); Lean.

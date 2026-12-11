@@ -2,7 +2,9 @@
 
 Authored from `service/history/workflow/update` at Temporal 836249e751; the line numbers are
 `update.go`'s unless a file is named. The Update starts absent; `admit` creates it. `clear` ends
-the lifetime, after which only `rollback` is enabled. The observation map is in README.md.
+the lifetime, after which only `rollback` is enabled. The actions are package calls; README.md
+says which sequences RespondWorkflowTaskCompleted and the Update API make, and holds the
+observation map.
 """
 
 from enum import Enum, auto
@@ -22,8 +24,8 @@ from umpire import (
     list_of,
 )
 
-# The buffer reaches two callbacks; an append past the bound is a step failure. Four slots
-# unroll `commit` into 4,096 branches, more than TLC's default heap parses.
+# The buffer reaches three callbacks; an append past the bound is a step failure. Four slots
+# unroll `commit` into more branches than TLC's default heap parses.
 MAX_EFFECTS = 3
 
 
@@ -58,9 +60,8 @@ class OutcomeKind(Enum):
 
 
 class ErrorKind(Enum):
-    ABORTED_BY_SERVER = (
-        auto()
-    )  # registryClearedErr, returned as AbortedByServerErr (:239)
+    # registryClearedErr, returned as AbortedByServerErr (:239)
+    ABORTED_BY_SERVER = auto()
     WORKFLOW_CLOSING = auto()  # AbortedByWorkflowClosingErr
     WORKFLOW_CONTINUING = auto()  # consts.ErrWorkflowClosing
     TASK_FAILED = auto()  # workflowTaskFailErr
@@ -69,6 +70,7 @@ class ErrorKind(Enum):
 class Call(Enum):
     """The call that registered a buffered callback pair."""
 
+    ADMIT = auto()
     ACCEPT = auto()
     REJECT = auto()
     RESPOND = auto()
@@ -130,9 +132,6 @@ PRE_ACCEPTED = frozenset(
 )
 ACCEPTABLE = frozenset({State.ADMITTED, State.SENT})  # checkStateSet, :623 and :723
 RESPONDABLE = frozenset({State.PROVISIONALLY_ACCEPTED, State.ACCEPTED})  # :787
-PAST_ACCEPTANCE = frozenset(
-    {State.PROVISIONALLY_ACCEPTED, State.ACCEPTED, State.PROVISIONALLY_COMPLETED}
-)
 CLEARED = WaitFailed(error=ErrorKind.ABORTED_BY_SERVER)
 UNUSED = Effect(call=Call.ACCEPT, prev=State.CREATED, sets=StageAdmitted())
 
@@ -141,23 +140,29 @@ class Update(Model):
     phase: State = State.CREATED
     resident: bool = False  # in the registry's map
     client: Status = StageAdmitted()
-    accepted_events: int = between(0, 2, starts=0)  # durable UpdateAccepted events
+    # durable UpdateAccepted events
+    accepted_events: int = between(0, MAX_EFFECTS, starts=0)
     effects: list[Effect] = list_of(max_length=MAX_EFFECTS)
     can_add_event: bool = True
     cleared: bool = False
 
     @action(Caller)
-    def admit(self):
-        """`FindOrCreate` (registry.go:244) and `Admit` (:321), over `effect.Immediate`
-        (updateworkflow/api.go:167). Admitting an existing Update changes nothing (:325)."""
+    def admit(self, immediate: bool):
+        """`FindOrCreate` (registry.go:244) and `Admit` (:321), over `effect.Immediate` as the
+        Update API calls it (updateworkflow/api.go:167), or over the buffer. Admitting an
+        existing Update changes nothing (:325)."""
         assert not self.cleared  # noqa: UMP313
         assert self.resident or self.phase == State.CREATED  # noqa: UMP313
         self.resident = True
         if self.phase == State.CREATED and not self.can_add_event:
-            self.abort_update(AbortReason.WORKFLOW_COMPLETED, buffered=False)  # :339
+            self.abort_update(
+                AbortReason.WORKFLOW_COMPLETED, buffered=not immediate
+            )  # :339
             emit(AdmitFailed(error=ErrorKind.WORKFLOW_CLOSING))  # :342
-        elif self.phase == State.CREATED:
+        elif self.phase == State.CREATED and immediate:
             self.phase = State.ADMITTED  # through ProvisionallyAdmitted, :354 and :359
+        elif self.phase == State.CREATED:
+            self.buffer(Call.ADMIT, State.PROVISIONALLY_ADMITTED, StageAdmitted())
 
     @action(History)
     def send(self):
@@ -223,18 +228,14 @@ class Update(Model):
         assert len(self.effects) == 0
         assert reason != AbortReason.REGISTRY_CLEARED
         self.abort_update(reason, buffered=False)
-        assert not (
-            before(self).phase in PAST_ACCEPTANCE
-            and reason != AbortReason.WORKFLOW_TASK_FAILED
-        ) or self.client == StageCompleted(outcome=OutcomeKind.ABORT_FAILURE), (
-            "an accepted update fails when the workflow closes"
-        )  # abort_reason.go:62, :78
-        assert not (
-            before(self).phase in PAST_ACCEPTANCE
-            and reason == AbortReason.WORKFLOW_TASK_FAILED
-        ) or self == before(self), (
-            "a task failure spares an accepted update"
-        )  # abort_reason.go:97-100
+        assert self.client == reported(
+            reason, before(self).phase, before(self).client
+        ), "an abort reports its reason state matrix entry"
+        assert (
+            before(self).phase != State.ACCEPTED
+            or reason != AbortReason.WORKFLOW_TASK_FAILED
+            or self == before(self)
+        ), "a task failure spares an accepted update"  # abort_reason.go:97-100
 
     @action(History)
     def abort_accepted(self):
@@ -255,11 +256,9 @@ class Update(Model):
             self.abort_update(AbortReason.REGISTRY_CLEARED, buffered=False)
         self.resident = False
         self.cleared = True
-        assert not (
-            before(self).resident and before(self).phase not in UNABORTABLE
-        ) or (
-            self.phase == State.ABORTED and not isinstance(self.client, StageCompleted)
-        ), "a cleared update gets an error"  # abort_reason.go:38-45
+        assert not before(self).resident or self.client == reported(
+            AbortReason.REGISTRY_CLEARED, before(self).phase, before(self).client
+        ), "a cleared update reports aborted by server unless accepted"
         assert (
             before(self).phase not in UNABORTABLE or self.phase == before(self).phase
         ), (
@@ -267,13 +266,26 @@ class Update(Model):
         )  # abort_reason.go:47-49
 
     @action(History)
+    def force_terminate(self):
+        """`forceTerminateWorkflow` (context.go:1583) on a size limit, from
+        `UpdateWorkflowExecutionAsActive` (:695) with the task's buffer pending: `Registry.Abort`
+        with WorkflowCompleted at once, then `Clear`. The caller then rolls back (api.go:703)."""
+        assert not self.cleared
+        assert self.can_add_event  # :1589
+        if self.resident:
+            self.abort_update(AbortReason.WORKFLOW_COMPLETED, buffered=False)
+            self.abort_update(AbortReason.REGISTRY_CLEARED, buffered=False)
+        self.resident = False
+        self.cleared = True
+        assert not before(self).resident or self.client == reported(
+            AbortReason.WORKFLOW_COMPLETED, before(self).phase, before(self).client
+        ), "a terminated update reports its reason state matrix entry"
+
+    @action(History)
     def commit(self):
         """`effect.Buffer.Apply` (buffer.go:32) once the transaction persists (api.go:747)."""
         assert not self.cleared
         assert len(self.effects) > 0
-        self.accepted_events += (
-            1 if any(e.call == Call.ACCEPT for e in self.effects) else 0
-        )
         for i in range(MAX_EFFECTS):
             at = i
             if at < len(self.effects):
@@ -338,7 +350,12 @@ class Update(Model):
         """The commit callback of `e`, under its Go guard."""
         emit(Settled(call=e.call))
         match e.call:
+            case Call.ADMIT:  # :355
+                if self.phase == State.PROVISIONALLY_ADMITTED:
+                    self.phase = State.ADMITTED
             case Call.ACCEPT:  # :666
+                # The event the acceptance wrote (:649) is durable now.
+                self.accepted_events += 1
                 if (
                     self.phase == State.PROVISIONALLY_COMPLETED
                     or self.phase == State.PROVISIONALLY_ABORTED
@@ -382,7 +399,9 @@ class Update(Model):
         """The rollback callback of `e`, under its Go guard."""
         emit(RolledBack(call=e.call))
         guard = State.PROVISIONALLY_ACCEPTED  # :704
-        if e.call == Call.REJECT or e.call == Call.RESPOND:
+        if e.call == Call.ADMIT:
+            guard = State.PROVISIONALLY_ADMITTED  # :364
+        elif e.call == Call.REJECT or e.call == Call.RESPOND:
             guard = State.PROVISIONALLY_COMPLETED  # :771, :824
         elif e.call == Call.ABORT:
             guard = State.PROVISIONALLY_ABORTED  # :309
@@ -390,9 +409,8 @@ class Update(Model):
             self.phase = e.prev
 
     @invariant
-    def transient_states_stay_inside_a_call(self):
-        # Admission settles inside `Admit`, and :682/:696 assign without `setState`.
-        assert self.phase != State.PROVISIONALLY_ADMITTED
+    def commit_local_state_stays_inside_a_commit(self):
+        # :682 and :696 assign it without `setState`; the next callback of the replay leaves it.
         assert self.phase != State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
 
     @invariant
@@ -414,3 +432,37 @@ class Update(Model):
             or not isinstance(self.client, StageAdmitted)
             and not isinstance(self.client, WaitFailed)
         )
+
+
+def reported(reason: AbortReason, prior: State, client: Status) -> Status:
+    """What the client reads after an immediate abort from `prior`, row by row of
+    `reasonStateMatrix` (abort_reason.go:38-103) and `WaitLifecycleStage`'s fall-through on
+    registryClearedErr (:189, :230). A row with neither failure nor error leaves `client`."""
+    match prior:
+        case State.CREATED | State.PROVISIONALLY_ADMITTED | State.ADMITTED:
+            if reason == AbortReason.WORKFLOW_COMPLETED:
+                return WaitFailed(error=ErrorKind.WORKFLOW_CLOSING)
+            if reason == AbortReason.WORKFLOW_CONTINUING:
+                return WaitFailed(error=ErrorKind.WORKFLOW_CONTINUING)
+            return WaitFailed(error=ErrorKind.ABORTED_BY_SERVER)
+        case State.SENT:
+            if reason == AbortReason.WORKFLOW_COMPLETED:
+                return WaitFailed(error=ErrorKind.WORKFLOW_CLOSING)
+            if reason == AbortReason.WORKFLOW_CONTINUING:
+                return WaitFailed(error=ErrorKind.WORKFLOW_CONTINUING)
+            if reason == AbortReason.WORKFLOW_TASK_FAILED:
+                return WaitFailed(error=ErrorKind.TASK_FAILED)
+            return WaitFailed(error=ErrorKind.ABORTED_BY_SERVER)
+        case (
+            State.PROVISIONALLY_ACCEPTED
+            | State.ACCEPTED
+            | State.PROVISIONALLY_COMPLETED
+            | State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
+        ):
+            if reason == AbortReason.WORKFLOW_TASK_FAILED:
+                return client
+            if reason == AbortReason.REGISTRY_CLEARED:
+                return client if client == StageAccepted() else CLEARED
+            return StageCompleted(outcome=OutcomeKind.ABORT_FAILURE)
+        case _:
+            return client

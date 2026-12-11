@@ -143,7 +143,7 @@ pub const GROUPS: [(&str, &str, Option<&str>, usize); 6] = [
     ("tests_protocol.py", "regression", None, 4),
     ("tests_protocol.py", "heartbeat", Some("2/none,none,none,1"), 2),
     ("tests_protocol.py", "deadlines", Some("3/none,3,none,2"), 3),
-    ("tests_update.py", "regression", None, 13),
+    ("tests_update.py", "regression", None, 21),
 ];
 
 /// `umpire test`, run in-process on `group` of `file` under `world`, in a copy of the project
@@ -196,8 +196,13 @@ pub fn scenarios(
 
 /// The tests that fail, as `file::name`, over every group of [`GROUPS`] with `edits` applied.
 pub fn failing(edits: &[(&str, &str)]) -> Vec<String> {
+    failing_in(edits, |_| true)
+}
+
+/// [`failing`] over the groups of the test files `selected` admits.
+pub fn failing_in(edits: &[(&str, &str)], selected: impl Fn(&str) -> bool) -> Vec<String> {
     let mut failed = Vec::new();
-    for (file, group, world, _) in GROUPS {
+    for (file, group, world, _) in GROUPS.into_iter().filter(|(file, ..)| selected(file)) {
         let (_, report) = scenarios(edits, file, group, world);
         for line in report.lines().filter(|line| line.contains(": failed")) {
             let name = line.rsplit('/').next().unwrap_or(line);

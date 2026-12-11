@@ -77,11 +77,12 @@ const PROTOCOL: Model = Model {
 const UPDATE: Model = Model {
     module: "update",
     claims: &[
-        "an_accepted_update_fails_when_the_workflow_closes",
+        "an_abort_reports_its_reason_state_matrix_entry",
         "a_task_failure_spares_an_accepted_update",
-        "a_cleared_update_gets_an_error",
+        "a_cleared_update_reports_aborted_by_server_unless_accepted",
         "clear_skips_a_settled_or_provisionally_aborted_update",
-        "transient_states_stay_inside_a_call",
+        "a_terminated_update_reports_its_reason_state_matrix_entry",
+        "commit_local_state_stays_inside_a_commit",
         "settled_is_final",
         "acceptance_is_written_once",
         "acceptance_outlives_early_errors",
@@ -130,7 +131,7 @@ fn protocol_short_attempt_under_global() {
 
 #[test]
 fn update_default() {
-    agree(&UPDATE, None, 115, 487, 487);
+    agree(&UPDATE, None, 137, 636, 636);
 }
 
 /// A Model file of the project and the names of its claims, every one expected to hold.
