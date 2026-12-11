@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/stretchr/testify/require"
 	"github.com/temporalio/umpire/hosts/go/driver"
@@ -272,8 +273,10 @@ func (l *live) control(t *testing.T) {
 var errWaitTimeout = errors.New("wait timeout")
 
 // waiting is the timer Worlds' test transport. Once a wait deadline is set, it bounds every
-// call by it, and a call cut by it is errWaitTimeout. It never answers DEADLINE_EXCEEDED, which
-// the adapter would refuse, so the driver would report it as a malformed finding.
+// call by it: a call sent or answered at or after the deadline is errWaitTimeout, and a
+// DEADLINE_EXCEEDED status before it is a distinct transport failure. It never answers
+// DEADLINE_EXCEEDED, which the adapter would refuse, so the driver would report a malformed
+// finding.
 type waiting struct {
 	driver.Transport
 	deadline time.Time
@@ -283,25 +286,42 @@ func (w *waiting) Invoke(ctx context.Context, method string, request, response p
 	if w.deadline.IsZero() {
 		return w.Transport.Invoke(ctx, method, request, response)
 	}
+	if !time.Now().Before(w.deadline) {
+		return 0, "", fmt.Errorf("%s at %s: %w", method, w.deadline.Format(time.RFC3339Nano), errWaitTimeout)
+	}
 	bounded, cancel := context.WithDeadline(ctx, w.deadline)
 	defer cancel()
 	code, message, err := w.Transport.Invoke(bounded, method, request, response)
-	if err != nil && bounded.Err() != nil && ctx.Err() == nil || codes.Code(code) == codes.DeadlineExceeded {
+	switch {
+	case !time.Now().Before(w.deadline):
 		return 0, "", fmt.Errorf("%s at %s: %w", method, w.deadline.Format(time.RFC3339Nano), errWaitTimeout)
+	case codes.Code(code) == codes.DeadlineExceeded:
+		return 0, "", fmt.Errorf("%s: DEADLINE_EXCEEDED before the wait deadline: %s", method, message)
 	}
 	return code, message, err
 }
 
-// timerTick is the wall time of one Deadline.tick in the timer Worlds. A timer fires one tick
-// or more after the call that arms it, while each call before it takes milliseconds.
+// timerTick is the wall time of one Deadline.tick in a timer World whose timer the poll arms:
+// nothing but the wait runs after it.
 const timerTick = time.Second
+
+// setupTick is the wall time of one Deadline.tick in a timer World whose timer the Start arms,
+// so that the checking Describe and the poll, which take milliseconds, run well before it fires.
+const setupTick = 5 * time.Second
 
 // timerSlack is how long a wait may outlast the timer's deadline before it is a wait timeout:
 // the timer queue's delay under load, with room to spare.
 const timerSlack = 15 * time.Second
 
-// timerPace is the pause between the Describes of a wait.
-const timerPace = 200 * time.Millisecond
+// timerPace is the pause between the Describes of a wait, which starts at the deadline.
+const timerPace = 250 * time.Millisecond
+
+// timerReads bounds the Describes of a wait: one at the deadline and one per pace after it.
+const timerReads = int(timerSlack/timerPace) + 1
+
+// timerScope is the judge's scope for a timer World. Each unchanged read keeps a frontier of
+// tick-explained states, so the default prefix of 1024 holds fewer than timerReads of them.
+var timerScope = &judgev1.SearchScope{Depth: 64, Work: 65536, Prefix: 8192}
 
 // timerCase is a World whose one deadline expires: the request's options, the World the
 // server makes of them, whether the worker polls at once, and the timeout that must fire.
@@ -314,24 +334,25 @@ type timerCase struct {
 	expired   core.TimeoutType
 }
 
-func timerFixture(scheduleToStart, startToClose, scheduleToClose, heartbeat model.Option[int64]) Fixture {
+func timerFixture(tick time.Duration, scheduleToStart, startToClose, scheduleToClose, heartbeat model.Option[int64]) Fixture {
 	return Fixture{
 		MaximumAttempts:  1,
 		ScheduleToStart:  scheduleToStart,
 		StartToClose:     startToClose,
 		ScheduleToClose:  scheduleToClose,
 		HeartbeatTimeout: heartbeat,
-		Tick:             timerTick,
+		Tick:             tick,
 		RetryInterval:    time.Second,
 	}
 }
 
 // shownWorld is the World of the effective settings a Describe shows, in ticks; an unset
-// timeout is absent.
+// timeout is absent, and a negative one fails.
 func shownWorld(t *testing.T, info *activitypb.ActivityExecutionInfo, tick time.Duration) core.World {
 	t.Helper()
 	ticks := func(d *durationpb.Duration) model.Option[int64] {
-		if d.AsDuration() <= 0 {
+		require.GreaterOrEqual(t, d.AsDuration(), time.Duration(0), "a timeout is not negative")
+		if d.AsDuration() == 0 {
 			return model.None[int64]()
 		}
 		require.Zero(t, d.AsDuration()%tick, "%v is a whole number of ticks", d.AsDuration())
@@ -344,9 +365,43 @@ func shownWorld(t *testing.T, info *activitypb.ActivityExecutionInfo, tick time.
 	return w
 }
 
+// deadline is when timeout expires, in ticks of w, and the start time it counts from: the
+// schedule timeouts from the schedule time, the attempt timeouts from the attempt's start (no
+// heartbeat is ever sent).
+func deadline(info *activitypb.ActivityExecutionInfo, timeout enumspb.TimeoutType, w core.World) (*timestamppb.Timestamp, model.Option[int64]) {
+	switch timeout {
+	case enumspb.TIMEOUT_TYPE_SCHEDULE_TO_START:
+		return info.GetScheduleTime(), w.ScheduleToStart
+	case enumspb.TIMEOUT_TYPE_SCHEDULE_TO_CLOSE:
+		return info.GetScheduleTime(), w.ScheduleToClose
+	case enumspb.TIMEOUT_TYPE_HEARTBEAT:
+		return info.GetLastStartedTime(), w.HeartbeatTimeout
+	}
+	return info.GetLastStartedTime(), w.StartToClose
+}
+
+// onTime is nil when a closed activity timed out no earlier than its timeout's deadline allows.
+// The server's timestamps are kept to the millisecond.
+func onTime(info *activitypb.ActivityExecutionInfo, timeout enumspb.TimeoutType, w core.World, tick time.Duration) error {
+	from, ticks := deadline(info, timeout, w)
+	n, ok := ticks.Get()
+	switch {
+	case !ok:
+		return fmt.Errorf("the World sets no %v timeout", timeout)
+	case from == nil || info.GetCloseTime() == nil:
+		return fmt.Errorf("%v: no start time %v or close time %v", timeout, from, info.GetCloseTime())
+	}
+	due := from.AsTime().Add(time.Duration(n) * tick)
+	if closed := info.GetCloseTime().AsTime(); closed.Before(due.Add(-time.Millisecond)) {
+		return fmt.Errorf("%v: closed at %s, %s before its deadline %s", timeout, closed, due.Sub(closed), due)
+	}
+	return nil
+}
+
 // timer drives c to its timeout: Open, a checking Describe explained as SCHEDULED/1 that shows
-// the effective World, the poll when the World has one, then a Describe every timerPace until
-// the state changes. The changed read must be explained as TIMED_OUT/1 with c's timeout type,
+// the effective World, the poll when the World has one, then a Describe at c's timeout's
+// deadline and every timerPace after it until the state changes. The changed read must be
+// explained as TIMED_OUT/1 with c's timeout type, closed no earlier than the timeout allows,
 // and the steps its witness adds must include Deadline.tick with c's Expired fact and no other
 // expiry. A poll's delivery is never answered, so Close reports it outstanding.
 func (l *live) timer(t *testing.T, c timerCase) {
@@ -357,58 +412,53 @@ func (l *live) timer(t *testing.T, c timerCase) {
 	require.Equal(t, c.effective, w, "the fixture's World")
 	world := wire.WorldToProto(w)
 	tr := &waiting{Transport: l.tr}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+timerSlack)
+	_, timeout := deadline(nil, c.timeout, w)
+	ticks, ok := timeout.Get()
+	require.True(t, ok, "the World sets the %v timeout", c.timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+time.Duration(ticks)*c.fixture.Tick+timerSlack)
 	defer cancel()
 
 	began := time.Now()
-	s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, world, a, tr, key, driver.Options{})
+	s, err := driver.Open(ctx, core.Model{}, wire.Codec{}, world, a, tr, key, driver.Options{Scope: timerScope})
 	require.NoError(t, err)
 	checked := read(t, s, a, key, turn{phase: core.PhaseScheduled, attempt: 1})
 	require.Equal(t, w, shownWorld(t, checked.GetInfo(), c.fixture.Tick), "the server's effective settings")
 	armed, delivery := core.State{Phase: core.PhaseScheduled, Attempt: 1}, -1
+	armedAt := began
 	if c.poll {
+		armedAt = time.Now()
 		at, err := s.Step(poll1)
 		require.NoError(t, err)
 		require.False(t, s.Stopped(), "%+v", s.Result().Finding)
 		armed, delivery = core.State{Phase: core.PhaseStarted, Attempt: 1}, at.Call
 	}
+	t.Logf("%s: setup took %s", c.name, time.Since(began).Round(time.Millisecond))
 
-	ticks := max(w.ScheduleToStart.Or(0), w.StartToClose.Or(0), w.ScheduleToClose.Or(0), w.HeartbeatTimeout.Or(0))
-	tr.deadline = time.Now().Add(time.Duration(ticks)*c.fixture.Tick + timerSlack)
-	armedAt := time.Now()
+	due := armedAt.Add(time.Duration(ticks) * c.fixture.Tick)
+	tr.deadline = due.Add(timerSlack)
+	time.Sleep(time.Until(due))
 	var (
 		response *workflowservice.DescribeActivityExecutionResponse
 		shown    core.State
 		before   *judgev1.Explanation
 		after    *judgev1.Explanation
 	)
-	for reads := 0; ; reads++ {
-		time.Sleep(timerPace)
+	for reads := 1; ; reads++ {
+		require.LessOrEqual(t, reads, timerReads, "the wait's reads")
 		events := s.Result().Run.GetEvents()
 		before = events[len(events)-1].GetResponse().GetExplained()
 		response, shown, after = described(t, s, a, key)
 		if shown != armed {
-			t.Logf("%s: the state changed %s after the timer was armed, at read %d", c.name, time.Since(armedAt).Round(time.Millisecond), reads+1)
+			t.Logf("%s: the state changed %s after the deadline, at read %d", c.name, time.Since(due).Round(time.Millisecond), reads)
 			break
 		}
+		time.Sleep(min(timerPace, time.Until(tr.deadline)))
 	}
 	require.Equal(t, core.State{Phase: core.PhaseTimedOut, Attempt: 1}, shown)
 	failure := response.GetOutcome().GetFailure()
 	require.Equal(t, c.timeout, failure.GetTimeoutFailureInfo().GetTimeoutType(), "%v", failure)
-
-	require.NotNil(t, before)
-	require.GreaterOrEqual(t, len(after.GetSteps()), len(before.GetSteps()))
-	require.Equal(t, before.GetSteps(), after.GetSteps()[:len(before.GetSteps())], "the witness extends the previous one")
-	require.Equal(t, before.GetFacts(), after.GetFacts()[:len(before.GetFacts())], "the witness extends the previous one")
-	added, facts := after.GetSteps()[len(before.GetSteps()):], after.GetFacts()[len(before.GetFacts()):]
-	expired := model.FactsText([]model.Fact{core.ExpiredFact{Timeout: c.expired}})
-	var expiries []string
-	for i, step := range added {
-		if facts[i] != model.FactsText(nil) {
-			expiries = append(expiries, step+" "+facts[i])
-		}
-	}
-	require.Equal(t, []string{core.DeadlineTick{}.String() + " " + expired}, expiries, "the new steps %v", added)
+	require.NoError(t, onTime(response.GetInfo(), c.timeout, w, c.fixture.Tick))
+	requireExpiry(t, before, after, c.expired)
 
 	r := s.Close()
 	t.Logf("%s: %d calls, counts %+v, %s", c.name, len(r.Calls), r.Counts, time.Since(began).Round(time.Millisecond))
@@ -422,6 +472,26 @@ func (l *live) timer(t *testing.T, c timerCase) {
 	}
 	corroborate(t, r, key)
 	l.runs[c.name] = r.Run
+}
+
+// requireExpiry requires after's witness to extend before's by steps whose one expiry is
+// Deadline.tick with the Expired fact of expired.
+func requireExpiry(t *testing.T, before, after *judgev1.Explanation, expired core.TimeoutType) {
+	t.Helper()
+	require.NotNil(t, before)
+	require.NotNil(t, after)
+	require.GreaterOrEqual(t, len(after.GetSteps()), len(before.GetSteps()))
+	require.Equal(t, before.GetSteps(), after.GetSteps()[:len(before.GetSteps())], "the witness extends the previous one")
+	require.Equal(t, before.GetFacts(), after.GetFacts()[:len(before.GetFacts())], "the witness extends the previous one")
+	added, facts := after.GetSteps()[len(before.GetSteps()):], after.GetFacts()[len(before.GetFacts()):]
+	var expiries []string
+	for i, step := range added {
+		if facts[i] != model.FactsText(nil) {
+			expiries = append(expiries, step+" "+facts[i])
+		}
+	}
+	want := core.DeadlineTick{}.String() + " " + model.FactsText([]model.Fact{core.ExpiredFact{Timeout: expired}})
+	require.Equal(t, []string{want}, expiries, "the new steps %v", added)
 }
 
 var (
@@ -551,14 +621,14 @@ func TestActivity(t *testing.T) {
 	timers := []timerCase{
 		{
 			name:      "ScheduleToStartTimeout",
-			fixture:   timerFixture(some(1), some(3), none, none),
+			fixture:   timerFixture(setupTick, some(1), some(3), none, none),
 			effective: effective(some(1), some(3), none, none),
 			timeout:   enumspb.TIMEOUT_TYPE_SCHEDULE_TO_START,
 			expired:   core.TimeoutTypeScheduleToStart,
 		},
 		{
 			name:      "StartToCloseTimeout",
-			fixture:   timerFixture(none, some(1), none, none),
+			fixture:   timerFixture(timerTick, none, some(1), none, none),
 			effective: effective(none, some(1), none, none),
 			poll:      true,
 			timeout:   enumspb.TIMEOUT_TYPE_START_TO_CLOSE,
@@ -566,7 +636,7 @@ func TestActivity(t *testing.T) {
 		},
 		{
 			name:      "HeartbeatTimeout",
-			fixture:   timerFixture(none, some(3), none, some(1)),
+			fixture:   timerFixture(timerTick, none, some(3), none, some(1)),
 			effective: effective(none, some(3), none, some(1)),
 			poll:      true,
 			timeout:   enumspb.TIMEOUT_TYPE_HEARTBEAT,
@@ -575,7 +645,7 @@ func TestActivity(t *testing.T) {
 		{
 			// Schedule-to-close supplies schedule-to-start and caps start-to-close.
 			name:      "ScheduleToCloseTimeout",
-			fixture:   timerFixture(none, some(3), some(2), none),
+			fixture:   timerFixture(setupTick, none, some(3), some(2), none),
 			effective: effective(some(2), some(2), some(2), none),
 			poll:      true,
 			timeout:   enumspb.TIMEOUT_TYPE_SCHEDULE_TO_CLOSE,

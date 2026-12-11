@@ -83,36 +83,42 @@ type Fixture struct {
 }
 
 // World is the fixture's Model World: the server's effective settings for its Start options
-// (chasm/lib/activity/validator.go). A schedule-to-close supplies an omitted schedule-to-start
-// and start-to-close and caps them when they are set, and start-to-close caps the heartbeat. A
-// standalone activity has no run timeout, so without a schedule-to-close the others stay as set.
+// (chasm/lib/activity/validator.go). A zero timeout is unset, as on the server, and a negative
+// one is an error. A schedule-to-close supplies an unset schedule-to-start and start-to-close
+// and caps them when they are set, and start-to-close caps a set heartbeat. A standalone
+// activity has no run timeout, so without a schedule-to-close the others stay as set.
 func (f Fixture) World() (core.World, error) {
-	if !f.StartToClose.IsSome() && !f.ScheduleToClose.IsSome() {
+	var timeouts [4]model.Option[int64]
+	for i, o := range []model.Option[int64]{f.ScheduleToStart, f.StartToClose, f.ScheduleToClose, f.HeartbeatTimeout} {
+		n, ok := o.Get()
+		switch {
+		case ok && n < 0:
+			return core.World{}, fmt.Errorf("the fixture's timeout %d is negative: %d ticks", i, n)
+		case ok && n > 0:
+			timeouts[i] = o
+		}
+	}
+	scheduleToStart, startToClose, scheduleToClose, heartbeat := timeouts[0], timeouts[1], timeouts[2], timeouts[3]
+	if !startToClose.IsSome() && !scheduleToClose.IsSome() {
 		return core.World{}, fmt.Errorf("the fixture sets neither start_to_close nor schedule_to_close")
 	}
-	scheduleToStart, startToClose := f.ScheduleToStart, f.StartToClose
-	if f.ScheduleToClose.IsSome() {
-		scheduleToStart = capped(scheduleToStart.Or(0), f.ScheduleToClose)
-		startToClose = capped(startToClose.Or(0), f.ScheduleToClose)
+	if scheduleToClose.IsSome() {
+		scheduleToStart = capped(scheduleToStart, scheduleToClose)
+		startToClose = capped(startToClose, scheduleToClose)
 	}
-	heartbeat := f.HeartbeatTimeout
-	if n, ok := heartbeat.Get(); ok {
-		heartbeat = capped(n, startToClose)
+	if heartbeat.IsSome() {
+		heartbeat = capped(heartbeat, startToClose)
 	}
-	return core.NewWorld(f.MaximumAttempts, scheduleToStart, startToClose, f.ScheduleToClose, heartbeat)
+	return core.NewWorld(f.MaximumAttempts, scheduleToStart, startToClose, scheduleToClose, heartbeat)
 }
 
-// capped is n ticks capped by bound, or bound when n is zero, as the server treats an unset
-// timeout.
-func capped(n int64, bound model.Option[int64]) model.Option[int64] {
-	b, ok := bound.Get()
-	switch {
-	case !ok:
-		return model.Some(n)
-	case n == 0:
+// capped is d capped by the set bound, or the bound when d is unset.
+func capped(d, bound model.Option[int64]) model.Option[int64] {
+	n, ok := d.Get()
+	if !ok {
 		return bound
 	}
-	return model.Some(min(n, b))
+	return model.Some(min(n, bound.Or(n)))
 }
 
 func (f Fixture) timeout(ticks model.Option[int64]) *durationpb.Duration {
