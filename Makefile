@@ -903,3 +903,13 @@ ensure-no-changes:
 	@printf $(COLOR) "========================================================================"
 	@git status --porcelain
 	@test -z "`git status --porcelain`" || (printf $(COLOR) "========================================================================"; printf $(RED) "Above files are not regenerated properly. Regenerate them and try again."; git diff HEAD ; exit 1)
+
+# The Python Models in model/python: interpreter counts and verdicts on their selected Worlds,
+# and with model-python-validate TLC's agreement. The checks build against the sibling
+# framework's crates, so they run with its toolchain pin.
+.PHONY: model-python-check model-python-validate
+model-python-check:
+	@framework="$(CURDIR)/../umpire" && MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false mise -C "$$framework" exec -- cargo nextest run --manifest-path "$(CURDIR)/model/python-checks/Cargo.toml"
+
+model-python-validate:
+	@$(MAKE) UMPIRE_BACKENDS=require model-python-check

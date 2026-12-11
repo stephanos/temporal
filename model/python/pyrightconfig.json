@@ -1,0 +1,7 @@
+{
+  "pythonVersion": "3.15",
+  "extraPaths": ["../../../umpire/authoring"],
+  "exclude": [".umpire"],
+  "reportCallInDefaultInitializer": "none",
+  "reportMatchNotExhaustive": "none"
+}

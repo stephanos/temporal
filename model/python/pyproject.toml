@@ -1,0 +1,33 @@
+# The Temporal consumer's Python Model project: `umpire check explore native model/python` runs it
+# in place with the World default below, and `umpire test model/python` runs its tests on the same
+# World. `extra-paths` names the stubs-only `umpire` package of the sibling framework checkout.
+[project]
+name = "temporal-models"
+version = "0.0.0"
+requires-python = ">=3.15"
+
+[tool.ruff]
+target-version = "py315"
+
+[tool.ruff.lint]
+extend-select = ["RET505", "RET506"]
+
+[tool.ty.environment]
+python-version = "3.15"
+extra-paths = ["../../../umpire/authoring"]
+
+# Three attempts, one-tick ScheduleToStart and StartToClose, no global or heartbeat deadline.
+[tool.umpire.world.Activity]
+maximum_attempts = 3
+schedule_to_start = 1
+start_to_close = 1
+schedule_to_close = "none"
+heartbeat_timeout = "none"
+
+# Two attempts, one-tick ScheduleToStart and StartToClose, no global or heartbeat deadline.
+[tool.umpire.world.Protocol]
+maximum_attempts = 2
+schedule_to_start = 1
+start_to_close = 1
+schedule_to_close = "none"
+heartbeat_timeout = "none"

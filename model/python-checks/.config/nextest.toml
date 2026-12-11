@@ -1,0 +1,10 @@
+nextest-version = { required = "0.9.149" }
+
+# Required TLC tests refuse outside nextest's `jvm` group (umpire-tlc `test_group::admit`); the
+# group bounds this invocation's concurrent TLC JVMs, as the framework's own does.
+[test-groups]
+jvm = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'binary(=agreement)'
+test-group = "jvm"
