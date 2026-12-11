@@ -1,6 +1,7 @@
-# The agreement check of the Python Models in `../python`: the v1 interpreter and TLC on each
-# selected World. Its own workspace, so it builds against the sibling framework's current
-# crates alone and not against this directory's parent Rust workspace.
+# The checks of the Python Models in `../python`: the agreement of the v1 interpreter and TLC
+# on each selected World, the refinement of `Activity` by the protocol, and the seeded mutants.
+# Its own workspace, so it builds against the sibling framework's current crates alone and not
+# against this directory's parent Rust workspace.
 [package]
 name = "temporal-python-checks"
 version = "0.0.0"
@@ -10,6 +11,8 @@ publish = false
 [workspace]
 
 [dev-dependencies]
+# `umpire test` in-process, to run the scenarios on a mutant.
+umpire-cli = { path = "../../../umpire/crates/umpire-cli" }
 umpire-compare = { path = "../../../umpire/crates/umpire-compare" }
 umpire-frontend = { path = "../../../umpire/crates/umpire-frontend" }
 umpire-ir = { path = "../../../umpire/crates/umpire-ir" }

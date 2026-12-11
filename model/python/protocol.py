@@ -18,6 +18,7 @@ from umpire import (
     action,
     before,
     between,
+    emit,
     eventually,
     fair,
     invariant,
@@ -27,7 +28,8 @@ from umpire import (
 )
 
 from activity import Activity, Phase
-from lib import countdown
+from lib import countdown, deadlines
+from lib.deadlines import Expired, TimeoutType
 
 MAX_ATTEMPTS = 3
 MAX_TICKS = 3
@@ -183,17 +185,20 @@ class Protocol(Model, world=World, refines=Activity):
         assert not self.closed
         assert self.armed
         self.consume()
-        if countdown.expired(self.execution_budget):
-            self.retained_failure = Failure.SCHEDULE_TO_CLOSE
+        expiry = deadlines.expiring(
+            schedule_to_close=self.execution_budget,
+            start_to_close=self.attempt_budget,
+            heartbeat=self.heartbeat_budget,
+            schedule_to_start=self.queued_budget,
+        )
+        if expiry is not None:
+            self.retained_failure = self.cause(expiry)
+            emit(Expired(timeout=expiry))
+        if expiry == TimeoutType.SCHEDULE_TO_CLOSE:
             self.close(Terminal.TIMED_OUT)
-        elif countdown.expired(self.attempt_budget):
-            self.retained_failure = Failure.START_TO_CLOSE
+        elif expiry == TimeoutType.START_TO_CLOSE or expiry == TimeoutType.HEARTBEAT:
             self.attempt_expired()
-        elif countdown.expired(self.heartbeat_budget):
-            self.retained_failure = Failure.HEARTBEAT
-            self.attempt_expired()
-        elif countdown.expired(self.queued_budget):
-            self.retained_failure = Failure.SCHEDULE_TO_START
+        elif expiry == TimeoutType.SCHEDULE_TO_START:
             self.close(Terminal.TIMED_OUT)
         assert self.closed or countdown.descends(
             self.execution_budget, before(self).execution_budget
@@ -206,9 +211,9 @@ class Protocol(Model, world=World, refines=Activity):
             and self.retained_failure == Failure.SCHEDULE_TO_CLOSE
         ), "execution expiry dominates"
         assert (
-            before(self).due == Failure.NONE
-            or before(self).due == Failure.SCHEDULE_TO_CLOSE
-            or self.retained_failure == before(self).due
+            before(self).due is None
+            or before(self).due == TimeoutType.SCHEDULE_TO_CLOSE
+            or self.retained_failure == self.cause(before(self).due)
         ), "local expiry priority retains its cause"
         assert (
             not before(self).cancellation_pending
@@ -270,17 +275,14 @@ class Protocol(Model, world=World, refines=Activity):
         )
 
     @property
-    def due(self) -> Failure:
-        """The cause the next Tick selects: the first budget at one, by priority."""
-        if self.execution_budget == 1:
-            return Failure.SCHEDULE_TO_CLOSE
-        if self.attempt_budget == 1:
-            return Failure.START_TO_CLOSE
-        if self.heartbeat_budget == 1:
-            return Failure.HEARTBEAT
-        if self.queued_budget == 1:
-            return Failure.SCHEDULE_TO_START
-        return Failure.NONE
+    def due(self) -> TimeoutType | None:
+        """The expiry the next Tick selects: the budgets at one, by the deadlines' priority."""
+        return deadlines.expiring(
+            schedule_to_close=countdown.tick(self.execution_budget),
+            start_to_close=countdown.tick(self.attempt_budget),
+            heartbeat=countdown.tick(self.heartbeat_budget),
+            schedule_to_start=countdown.tick(self.queued_budget),
+        )
 
     @property
     def rearmed_for_retry(self) -> bool:
@@ -311,6 +313,18 @@ class Protocol(Model, world=World, refines=Activity):
     def stale(self, attempt: int) -> bool:
         """An open execution addressed at another attempt."""
         return not self.closed and attempt != self.attempt
+
+    def cause(self, expiry: TimeoutType | None) -> Failure:
+        """The failure an expiry retains."""
+        if expiry == TimeoutType.SCHEDULE_TO_CLOSE:
+            return Failure.SCHEDULE_TO_CLOSE
+        if expiry == TimeoutType.START_TO_CLOSE:
+            return Failure.START_TO_CLOSE
+        if expiry == TimeoutType.HEARTBEAT:
+            return Failure.HEARTBEAT
+        if expiry == TimeoutType.SCHEDULE_TO_START:
+            return Failure.SCHEDULE_TO_START
+        return Failure.NONE
 
     def attempt_expired(self) -> None:
         if not self.cancellation_pending and self.attempt < World.maximum_attempts:

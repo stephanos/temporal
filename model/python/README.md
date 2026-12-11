@@ -8,7 +8,10 @@ One Umpire Python project for the Temporal consumer, so its Models share `lib/`:
   feature Model.
 - `lib/countdown.py`, `lib/closable.py`: countdown mechanics and closure laws, with no actors,
   World or Model.
-- `tests_activity.py`, `tests_protocol.py`: scenarios and a search on each Model's default World.
+- `lib/deadlines.py`: Temporal's `TimeoutType`, the `Expired` fact and `expiring`, the one place
+  that orders the deadlines (see [Expiry facts](#expiry-facts)).
+- `tests_activity.py`, `tests_protocol.py`: scenarios and a search on each Model's default World,
+  and groups that need their own World.
 
 From the workspace root, with the sibling framework checkout:
 
@@ -94,12 +97,28 @@ of an open activity is rejected `NOT_FOUND` here like a past one, and an answer 
 closed activity is disabled (no edge) rather than rejected. The server's actual responses to both decide whether
 the Models need another rejection.
 
-## Omitted
+## Expiry facts
 
-- **Facts.** The Rust `Tick` emits exactly one `ExpiredDeadline` fact (ScheduleToStart,
-  StartToClose, ScheduleToClose or Heartbeat) naming the selected expiry. The Python subset has no
-  facts (`emit(...)` is `UMP320`), so this Model records no trigger and the StartToClose and
-  Heartbeat expiries are one branch.
+As in Rust, a Tick that expires a budget emits exactly one fact naming the expiry that decides,
+`Expired(timeout=...)` (the Rust feature's `ExpiredDeadline`, the protocol's `Expired`); a Tick
+that expires nothing emits none. Both Models import the fact and its `TimeoutType` from
+`lib/deadlines.py`, so the refinement's facts correspond by construction. `expiring` orders the
+expired budgets, ScheduleToClose, StartToClose, Heartbeat, then ScheduleToStart, and is the only
+place that order is written: each `tick` calls it on the consumed budgets, and each Model's
+property `due` calls it on the budgets one tick ahead, which the priority claims read
+(`tick_priority` here, `local_expiry_priority_retains_its_cause` in the protocol). A defect at
+`tick`'s call site therefore disagrees with the claims.
+
+The fact is what tells a StartToClose expiry from a Heartbeat one in this Model, whose state
+does not record the cause. In `tests_activity.py` and `tests_protocol.py`, the default group
+asserts the StartToClose fact with `emits`, and the `deadlines` group (its World is in each
+file's docstring: StartToClose 3, Heartbeat 2) shows a missed heartbeat expiring first, a
+heartbeating attempt expiring StartToClose, and a simultaneous expiry decided by priority.
+
+The four budgets stay separate fields with plain helper calls. A `DeadlineSet` bundling them
+with their tick, clear and laws waits for fn-328 Components: a library function may not assign
+through a parameter (`UMP705`), and one Record field would change the state shape that the
+refinement's `@abstraction`, the agreement goldens and the realization depend on.
 
 ## Activity counts
 
@@ -156,17 +175,18 @@ postconditions that judge every action are step invariants (`terminal_is_final`,
 `heartbeat_resets_only_its_interval` on `record_heartbeat`, and `every_live_budget_descends`,
 `execution_expiry_dominates`, `local_expiry_priority_retains_its_cause` and
 `pending_expiry_is_not_acknowledgement` on `tick`. The Rust nested `if` of
-`local_expiry_priority_retains_its_cause` becomes the property `due`, the cause the next Tick
-selects: the first budget at one in priority order.
+`local_expiry_priority_retains_its_cause` becomes the property `due`, the expiry the next Tick
+selects by `lib/deadlines.py`'s priority, and `cause`, the failure that expiry retains.
 
 The World admits each present timeout from one to three ticks (`between(1, MAX_TICKS)`), so
 a present-zero budget is refused by the World bounds, and an absent timeout (`none`) stays
 distinct from any present value.
 
+`tick` emits the `Expired` fact of [Expiry facts](#expiry-facts) and keeps the cause in
+`retained_failure` too, as the Rust Model does.
+
 Deferred:
 
-- **Facts.** The Rust `Tick` returns an `Expired` fact. Without `emit`, the selected cause is
-  visible only in `retained_failure`, which the Rust Model also records.
 - **`view.rs`.** The public projection is not Model logic. The refinement relation is
   full-state, so no view is ported; an `ObservableModel` view can follow once fn-287.5 lands.
 - **`RawStart::into_effective`.** The raw-request defaults (the standalone waiting default,
@@ -223,21 +243,27 @@ The Rust controls that edit the protocol state map or its graph are each one exa
 | heartbeat does not reset | 3/3,3,3,3 | `Worker.record_heartbeat` | `no-abstract-step` |
 | retry replenishes spanning budget | 3/3,1,3,none | `Worker.respond_failed` | `no-abstract-step` |
 | local expiry outranks spanning expiry | 3/3,3,3,3 | `Deadline.tick` | `no-abstract-step` |
-| retry outranks spanning expiry | 3/3,3,3,3 | `Deadline.tick` | `no-abstract-step` |
+| retry outranks spanning expiry with its fact kept | 3/3,3,3,3 | `Deadline.tick` | `no-abstract-step` |
+| swapped expiry fact | 3/none,none,none,2 | `Deadline.tick` | `no-abstract-step` |
 | cancellation acknowledgement completes | 3/3,3,3,3 | `Worker.respond_canceled` | `no-abstract-step` |
 | rejection becomes acceptance | 3/3,3,3,3 | `Worker.respond_completed` | `outcome-differs` |
 | start at attempt two | 3/3,3,3,3 | start | `start-not-allowed` |
 
-A budget of four states cuts the exploration and the relation holds incomplete. In Rust, "local
-expiry outranks spanning expiry" differs by its fact; here it differs in state (the attempt
-retries where `Activity` times out), as "retry outranks spanning expiry" does. The relation
+A budget of four states cuts the exploration and the relation holds incomplete. Rust reports
+"local expiry outranks spanning expiry" by its fact; here the check meets its state first (the
+attempt retries with a StartToClose fact where `Activity` times out). "Swapped expiry fact"
+reports a Heartbeat expiry as StartToClose: it reaches `Activity`'s state and differs in its
+fact alone. Rust reports that as "emits different facts", and fn-332.1 asked for
+`facts-differ`, but that kind belongs to a Client step: a `Deadline.tick` edge that no
+`Activity` System step matches, facts included, is `no-abstract-step`, whose message shows the
+same state change with the two facts (pinned). The relation
 checks rejection sets statically (`UMP825`), so "rejection becomes acceptance" narrows the stale
 answer's guard rather than dropping its `raise`: a stale completion is accepted and changes
 nothing. The erased budget passes `countdown.arm(None)`, because a bare `None` is refused as a
 constructor argument of `Activity(...)` (`UMP608`).
 
-Rust controls with no form here, because the Python relation has no action, outcome or fact map
-to edit:
+Rust controls with no form here, because the Python relation has no action or outcome map to
+edit:
 
 - **Tick stutter, Heartbeat stutter** (`refinement_checks.rs:115-124`): they map an action to a
   stutter. Correspondence is by name, and only a System step can stutter.
@@ -245,15 +271,15 @@ to edit:
   `retryable`. Inputs correspond by name and value.
 - **Erased rejection outcome** (`:137-138`): it maps every outcome to accepted. Outcomes are
   compared as they are.
-- **Swapped expiry fact** (`:125-129`): it needs facts, which the Models do not emit yet.
 
 ### Seeded mutants
 
-`../python-checks/tests/mutants.rs` ports nineteen of the twenty protocol source-only mutants
-of `../shared/protocol/activity/mutants.rs`, each one exact edit of `protocol.py` in a named
-method that leaves every `@invariant` and progress claim as written. On the Rust harness's World
-(`3/3,2,3,2`) each mutant's reached graph differs from the healthy one, and the claims it
-refutes are pinned: every mutant refutes at least one law.
+`../python-checks/tests/mutants.rs` ports the twenty protocol source-only mutants of
+`../shared/protocol/activity/mutants.rs`, each one exact edit of `protocol.py` in a named method
+that leaves every `@invariant` and progress claim as written. On the Rust harness's World
+(`3/3,2,3,2`) each mutant's reached graph, facts included, differs from the healthy one, and the
+claims it refutes are pinned. The two priority mutants skip a budget at `tick`'s call to
+`expiring` (a never-expired `1` in its place), as the Rust ones skip a branch.
 
 | Mutant | refuted claims |
 | --- | --- |
@@ -268,11 +294,13 @@ refutes are pinned: every mutant refutes at least one law.
 | `wrong-heartbeat-reset` | `heartbeat_resets_only_its_interval` |
 | `wrong-global-priority` | `execution_expiry_dominates`, `positive_bounded_budgets` |
 | `wrong-local-priority` | `local_expiry_priority_retains_its_cause`, `positive_bounded_budgets` |
+| `wrong-expiry-fact` | none: a scenario catches it |
 | `wrong-pending-timeout-outcome` | `pending_expiry_is_not_acknowledgement`, `pending_failure_is_not_acknowledgement` |
 | `wrong-pending-failure-outcome` | `pending_failure_is_not_acknowledgement` |
 
-Deferred: `wrong-expiry-fact`, the twentieth, edits the `Expired` fact a Tick emits, and the
-Models emit no facts yet.
+`wrong-expiry-fact` reports a StartToClose expiry as Heartbeat. No claim reads a fact, so it
+refutes no law; on the default World the scenario `a_pending_start_to_close_expiry_times_out`
+fails on it, and the harness runs `umpire test` in-process on a copy of the project to pin that.
 
 An edit whose text no longer occurs exactly once fails its test, in both files, so a later edit
 of `protocol.py` cannot leave a control equal to the healthy source.

@@ -15,6 +15,7 @@ from umpire import (
     action,
     before,
     between,
+    emit,
     eventually,
     fair,
     invariant,
@@ -23,7 +24,8 @@ from umpire import (
     progress,
 )
 
-from lib import closable, countdown
+from lib import closable, countdown, deadlines
+from lib.deadlines import Expired, TimeoutType
 
 MAX_ATTEMPTS = 3
 MAX_TICKS = 3
@@ -181,14 +183,20 @@ class Activity(Model, world=World):
         assert not self.closed
         assert self.armed
         self.decrement()
-        if countdown.expired(self.schedule_to_close_remaining):
+        expiry = deadlines.expiring(
+            schedule_to_close=self.schedule_to_close_remaining,
+            start_to_close=self.start_to_close_remaining,
+            heartbeat=self.heartbeat_remaining,
+            schedule_to_start=self.schedule_to_start_remaining,
+        )
+        if expiry == TimeoutType.SCHEDULE_TO_CLOSE:
             self.time_out()
-        elif countdown.expired(self.start_to_close_remaining) or countdown.expired(
-            self.heartbeat_remaining
-        ):
+        elif expiry == TimeoutType.START_TO_CLOSE or expiry == TimeoutType.HEARTBEAT:
             self.time_out_attempt()
-        elif countdown.expired(self.schedule_to_start_remaining):
+        elif expiry == TimeoutType.SCHEDULE_TO_START:
             self.time_out()
+        if expiry is not None:
+            emit(Expired(timeout=expiry))
         assert not before(self).closed, "tick descends and expires"
         assert self.closed or countdown.descends(
             self.schedule_to_close_remaining, before(self).schedule_to_close_remaining
@@ -283,21 +291,28 @@ class Activity(Model, world=World):
         )
 
     @property
+    def due(self) -> TimeoutType | None:
+        """The expiry the next Tick selects, by the deadlines' priority."""
+        return deadlines.expiring(
+            schedule_to_close=countdown.tick(self.schedule_to_close_remaining),
+            start_to_close=countdown.tick(self.start_to_close_remaining),
+            heartbeat=countdown.tick(self.heartbeat_remaining),
+            schedule_to_start=countdown.tick(self.schedule_to_start_remaining),
+        )
+
+    @property
     def follows_priority(self) -> bool:
-        """ScheduleToClose, then StartToClose or Heartbeat, then ScheduleToStart decides."""
-        if countdown.expired(countdown.tick(before(self).schedule_to_close_remaining)):
+        """A global or waiting expiry times out; an attempt's expiry retries below the cap."""
+        if before(self).due is None:
+            return self.phase == before(self).phase
+        if (
+            before(self).due == TimeoutType.SCHEDULE_TO_CLOSE
+            or before(self).due == TimeoutType.SCHEDULE_TO_START
+            or before(self).cancel_requested
+            or before(self).attempt == World.maximum_attempts
+        ):
             return self.phase == Phase.TIMED_OUT
-        if countdown.expired(
-            countdown.tick(before(self).start_to_close_remaining)
-        ) or countdown.expired(countdown.tick(before(self).heartbeat_remaining)):
-            if before(self).cancel_requested:
-                return self.phase == Phase.TIMED_OUT
-            if before(self).attempt < World.maximum_attempts:
-                return self.phase == Phase.SCHEDULED
-            return self.phase == Phase.TIMED_OUT
-        if countdown.expired(countdown.tick(before(self).schedule_to_start_remaining)):
-            return self.phase == Phase.TIMED_OUT
-        return self.phase == before(self).phase
+        return self.phase == Phase.SCHEDULED
 
     def stale(self, attempt: int) -> bool:
         """A live activity addressed at another attempt."""

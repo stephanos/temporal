@@ -7,8 +7,9 @@
 //!   its edge and stutter counts pinned. The stutters are exactly the rejected stale
 //!   `Matching.poll` edges, which `Activity` rejects too, as a System step that changes nothing.
 //! - Each control is one exact edit of `protocol.py`, its `@abstraction` or its step, refuted
-//!   with a pinned action and kind. The controls that edit the Rust relation's action or outcome
-//!   map have no form here; the README lists them.
+//!   with a pinned action and kind; the swapped expiry fact differs from `Activity` in its fact
+//!   alone. The controls that edit the Rust relation's action or outcome map have no form here;
+//!   the README lists them.
 
 mod common;
 
@@ -82,6 +83,7 @@ fn a_cut_exploration_holds_incomplete() {
 
 const ALL_TIMERS: &str = "3/3,3,3,3";
 const SPANNING: &str = "3/3,1,3,none";
+const HEARTBEAT: &str = "3/none,none,none,2";
 
 /// Each control: its name, World, edited source, and the action and kind of the failure the
 /// check reports, its first failing edge in canonical order.
@@ -152,21 +154,25 @@ fn every_control_is_refuted_with_its_kind() {
         (
             "local expiry outranks spanning expiry",
             ALL_TIMERS,
-            mutant(
+            mutant_in(
                 &healthy,
-                "        if countdown.expired(self.execution_budget):\n",
-                "        if countdown.expired(self.attempt_budget):\n            self.retained_failure = Failure.START_TO_CLOSE\n            self.attempt_expired()\n        elif countdown.expired(self.execution_budget):\n",
+                "def tick(",
+                "def closed(",
+                "schedule_to_close=self.execution_budget,",
+                "schedule_to_close=World.schedule_to_close\n            if countdown.expired(self.attempt_budget)\n            else self.execution_budget,",
             ),
             "Deadline.tick",
             "no-abstract-step",
         ),
         (
-            "retry outranks spanning expiry",
+            "retry outranks spanning expiry with its fact kept",
             ALL_TIMERS,
-            mutant(
+            mutant_in(
                 &healthy,
-                "        if countdown.expired(self.execution_budget):\n",
-                "        if (\n            countdown.expired(self.attempt_budget)\n            and not self.cancellation_pending\n            and self.attempt < World.maximum_attempts\n        ):\n            self.retained_failure = Failure.START_TO_CLOSE\n            self.retry()\n        elif countdown.expired(self.execution_budget):\n",
+                "def tick(",
+                "def closed(",
+                "        if expiry == TimeoutType.SCHEDULE_TO_CLOSE:\n",
+                "        if expiry == TimeoutType.SCHEDULE_TO_CLOSE and countdown.expired(\n            self.attempt_budget\n        ):\n            self.attempt_expired()\n        elif expiry == TimeoutType.SCHEDULE_TO_CLOSE:\n",
             ),
             "Deadline.tick",
             "no-abstract-step",
@@ -212,8 +218,37 @@ fn every_control_is_refuted_with_its_kind() {
     for (name, world, source, action, kind) in controls {
         let (check, _) = refine(&source, world, BUDGET);
         let line = format!("refinement Activity: refuted ({action}): {kind}");
-        assert_eq!(check.to_string(), line, "{name}");
+        let message = check.failure().map_or_else(String::new, |failure| failure.message.clone());
+        assert_eq!(check.to_string(), line, "{name}: {message}");
     }
+}
+
+/// The swapped expiry fact: a `Heartbeat` expiry reported as `StartToClose` reaches the state
+/// `Activity`'s Tick does, with other facts. `Deadline.tick` is a System step, and the check
+/// reports a System edge that no abstract System step matches, facts included, as
+/// `no-abstract-step`; `facts-differ` is a Client step's kind.
+#[test]
+fn a_swapped_expiry_fact_is_refuted_by_its_fact_alone() {
+    let swapped = mutant_in(
+        &source("protocol"),
+        "def tick(",
+        "def closed(",
+        "emit(Expired(timeout=expiry))",
+        "emit(Expired(timeout=TimeoutType.START_TO_CLOSE if expiry == TimeoutType.HEARTBEAT else expiry))",
+    );
+    let (check, _) = refine(&swapped, HEARTBEAT, BUDGET);
+    assert_eq!(check.to_string(), "refinement Activity: refuted (Deadline.tick): no-abstract-step");
+    let message = check.failure().map_or_else(String::new, |failure| failure.message.clone());
+    let change = "is accepted and changes `phase`, `attempt`, `heartbeat_remaining` to reach \
+                  Activity { phase: SCHEDULED, cancel_requested: false, … }, emitting";
+    assert!(
+        message.contains(&format!("`Deadline.tick` at Activity {{ phase: STARTED, cancel_requested: false, … }} {change} [Expired {{ timeout: START_TO_CLOSE }}]")),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("`Deadline.tick` {change} [Expired {{ timeout: HEARTBEAT }}]")),
+        "{message}"
+    );
 }
 
 /// A control whose text a later edit of `protocol.py` removed fails rather than equal the

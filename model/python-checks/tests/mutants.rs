@@ -1,16 +1,19 @@
-//! Seeded source mutants of the protocol Model (fn-283.6): nineteen of the twenty protocol
+//! Seeded source mutants of the protocol Model (fn-283.6, fn-332.1): the twenty protocol
 //! source-only mutants of `../shared/protocol/activity/mutants.rs`, each one exact edit of
 //! `protocol.py` ([`common::mutant_in`]) that leaves every `@invariant` and progress claim as
 //! written.
 //!
 //! On the Rust harness's World, each mutant's reached graph differs from the healthy one (some
-//! edge is added or lost), and the claims it refutes are pinned: every mutant refutes at least
-//! one law. `wrong-expiry-fact`, the twentieth, needs `emit` and is
-//! deferred.
+//! edge, its facts included, is added or lost), and the claims it refutes are pinned. Every
+//! mutant but `wrong-expiry-fact` refutes at least one law; no claim reads a fact, so a scenario
+//! catches that one.
 
 mod common;
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
 
 use common::{bind, compile, mutant, mutant_in, source};
 use umpire_native::{Interpreter, Verdict};
@@ -57,7 +60,8 @@ fn laws(source: &str) -> &str {
     &source[source.find("@invariant").unwrap_or_else(|| panic!("no @invariant"))..]
 }
 
-/// The nineteen mutants, named as in Rust.
+/// The twenty mutants, named as in Rust.
+#[expect(clippy::too_many_lines, reason = "one independently selected defect table")]
 fn mutants(healthy: &str) -> Vec<(String, String)> {
     let mut mutants = Vec::new();
     for field in ["queued_budget", "attempt_budget", "execution_budget", "heartbeat_budget"] {
@@ -131,15 +135,22 @@ fn mutants(healthy: &str) -> Vec<(String, String)> {
             "wrong-global-priority",
             "def tick(",
             "def closed(",
-            "if countdown.expired(self.execution_budget):",
-            "if False and countdown.expired(self.execution_budget):",
+            "schedule_to_close=self.execution_budget,",
+            "schedule_to_close=1,",
         ),
         (
             "wrong-local-priority",
             "def tick(",
             "def closed(",
-            "elif countdown.expired(self.attempt_budget):",
-            "elif False and countdown.expired(self.attempt_budget):",
+            "start_to_close=self.attempt_budget,",
+            "start_to_close=1,",
+        ),
+        (
+            "wrong-expiry-fact",
+            "def tick(",
+            "def closed(",
+            "emit(Expired(timeout=expiry))",
+            "emit(Expired(timeout=TimeoutType.HEARTBEAT if expiry == TimeoutType.START_TO_CLOSE else expiry))",
         ),
         (
             "wrong-pending-timeout-outcome",
@@ -162,7 +173,7 @@ fn mutants(healthy: &str) -> Vec<(String, String)> {
 }
 
 /// The claims each mutant refutes on [`WORLD`], in the order the Model declares them.
-const REFUTED: [(&str, &[&str]); 19] = [
+const REFUTED: [(&str, &[&str]); 20] = [
     ("frozen-queued_budget", &["every_live_budget_descends"]),
     ("uncleared-queued_budget", &["exact_budget_arming"]),
     ("frozen-attempt_budget", &["every_live_budget_descends"]),
@@ -186,6 +197,7 @@ const REFUTED: [(&str, &[&str]); 19] = [
         "wrong-local-priority",
         &["local_expiry_priority_retains_its_cause", "positive_bounded_budgets"],
     ),
+    ("wrong-expiry-fact", &[]),
     (
         "wrong-pending-timeout-outcome",
         &["pending_expiry_is_not_acknowledgement", "pending_failure_is_not_acknowledgement"],
@@ -212,6 +224,63 @@ fn every_mutant_differs_from_the_healthy_graph_and_refutes_its_laws() {
             "{name}"
         );
     }
+}
+
+/// `wrong-expiry-fact` refutes no law, since no claim reads a fact; a scenario catches it. On the
+/// project's default World, the pending `StartToClose` expiry's `emits` fails on the mutant and
+/// passes on the healthy protocol.
+#[test]
+fn a_scenario_fails_on_the_wrong_expiry_fact() {
+    let healthy = source("protocol");
+    let (_, mutated) = mutants(&healthy)
+        .into_iter()
+        .find(|(name, _)| name == "wrong-expiry-fact")
+        .unwrap_or_else(|| panic!("no wrong-expiry-fact"));
+    let (status, healthy) = scenarios(&healthy);
+    assert_eq!(status, 0, "{healthy}");
+    let (status, report) = scenarios(&mutated);
+    assert_eq!(status, 1, "{report}");
+    let failed: Vec<&str> = report.lines().filter(|line| line.contains(": failed")).collect();
+    assert_eq!(failed.len(), 1, "{report}");
+    assert!(
+        failed[0].contains("tests_protocol.py::a_pending_start_to_close_expiry_times_out: failed"),
+        "{report}"
+    );
+}
+
+/// `umpire test` on a copy of the project whose `protocol.py` is `source`, run in-process on
+/// the protocol's scenarios: the exit status and the report.
+fn scenarios(source: &str) -> (u8, String) {
+    let root = common::project_root();
+    let copy =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("python-{:016x}", fxhash(source)));
+    fs::create_dir_all(copy.join("lib")).unwrap_or_else(|error| panic!("{error}"));
+    for file in ["pyproject.toml", "activity.py", "tests_protocol.py"] {
+        fs::copy(root.join(file), copy.join(file))
+            .unwrap_or_else(|error| panic!("{file}: {error}"));
+    }
+    for entry in fs::read_dir(root.join("lib")).unwrap_or_else(|error| panic!("{error}")) {
+        let path = entry.unwrap_or_else(|error| panic!("{error}")).path();
+        if path.extension().is_some_and(|extension| extension == "py") {
+            let name = path.file_name().unwrap_or_else(|| panic!("{}", path.display()));
+            fs::copy(&path, copy.join("lib").join(name)).unwrap_or_else(|error| panic!("{error}"));
+        }
+    }
+    fs::write(copy.join("protocol.py"), source).unwrap_or_else(|error| panic!("{error}"));
+    let file = copy.join("tests_protocol.py");
+    let args = [OsString::from("test"), file.into_os_string()];
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let status = umpire_cli::run(args, &mut stdout, &mut stderr);
+    let report =
+        format!("{}{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    (status, report)
+}
+
+/// A stable name for one source's copy.
+fn fxhash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// A mutant whose text a later edit of `protocol.py` removed fails rather than equal the
