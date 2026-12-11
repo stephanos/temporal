@@ -62,7 +62,7 @@ def a_pending_cancel_closes_on_acknowledgement(a: Activity):
     assert a.cancel_requested
     assert rejects(a.request_cancel, Rejection.FAILED_PRECONDITION)
     assert rejects(a.respond_canceled(attempt=2), Rejection.NOT_FOUND)
-    a.record_heartbeat()
+    a.record_heartbeat(attempt=1)
     assert a.cancel_requested
     a.respond_canceled(attempt=1)
     assert a.phase == Phase.CANCELED
@@ -135,6 +135,28 @@ def a_late_answer_from_an_earlier_attempt_is_not_found(a: Activity):
     )
     a.respond_completed(attempt=2)
     assert a.phase == Phase.COMPLETED
+
+
+@scenario(
+    start=Activity(
+        phase=Phase.SCHEDULED,
+        attempt=1,
+        cancel_requested=False,
+        schedule_to_start_remaining=1,
+        start_to_close_remaining=None,
+        schedule_to_close_remaining=None,
+        heartbeat_remaining=None,
+    )
+)
+def a_late_heartbeat_from_an_earlier_attempt_is_not_found(a: Activity):
+    a.poll(attempt=1)
+    a.tick()
+    a.poll(attempt=2)
+    assert rejects(a.record_heartbeat(attempt=1), Rejection.NOT_FOUND)
+    assert rejects(a.record_heartbeat(attempt=3), Rejection.NOT_FOUND)
+    a.record_heartbeat(attempt=2)
+    assert a.phase == Phase.STARTED
+    assert a.attempt == 2
 
 
 def test_waiting_expires_at_the_cap():

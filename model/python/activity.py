@@ -153,9 +153,15 @@ class Activity(Model, world=World):
         ), "ordinary nonretryable failure fails"
 
     @action(Worker)
-    def record_heartbeat(self):
-        """Reset the heartbeat budget; the response reports the existing pending bit."""
-        assert self.phase == Phase.STARTED  # noqa: UMP313
+    def record_heartbeat(self, attempt: int = between(1, World.maximum_attempts)):
+        """Reset the heartbeat budget; the response reports the existing pending bit.
+
+        A heartbeat from another attempt is not found.
+        """
+        assert self.phase == Phase.STARTED or self.stale(attempt)  # noqa: UMP313
+        if attempt != self.attempt:
+            raise Rejection.NOT_FOUND
+
         self.heartbeat_remaining = countdown.arm(World.heartbeat_timeout)
         assert self.only_heartbeat_reset, "heartbeat preserves attempt and global"
 

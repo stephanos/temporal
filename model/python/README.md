@@ -34,7 +34,7 @@ Actions take the server's RPC-aligned names. Delivery is the server's own step, 
 | `Worker::Poll(u8)` | `Matching.poll(attempt)` (`PollActivityTaskQueue`); the domain reads `World.maximum_attempts` |
 | `Worker::RespondCompleted` | `Worker.respond_completed(attempt)` |
 | `Worker::RespondFailed { retryable }` | `Worker.respond_failed(retryable, attempt)` |
-| `Worker::Heartbeat` | `Worker.record_heartbeat` (`RecordActivityTaskHeartbeat`) |
+| `Worker::Heartbeat` | `Worker.record_heartbeat(attempt)` (`RecordActivityTaskHeartbeat`) |
 | `Worker::RespondCanceled(u8)` | `Worker.respond_canceled(attempt)` |
 | `#[internal] Deadline::Tick` | `Deadline.tick`, a System action |
 | `fair_worker(world)` assumption | `fair_worker: Scope = fair(poll, respond_completed)`; each `poll` value is fair on its own |
@@ -59,16 +59,18 @@ carry `# noqa: UMP313` because their preconditions are intended.
 
 ## Late worker answers (owner decision, 2026-12-10)
 
-A task token names one attempt, so `respond_completed` and `respond_failed` take an `attempt`
-input, as `respond_canceled` does: an answer from another attempt of an open activity is
-rejected with `NOT_FOUND` and changes nothing. The Rust Model has no such input, so this is a
-deliberate difference from its graph. Reached states are unchanged. Every added edge is a
-`NOT_FOUND` self-loop of `respond_completed(attempt=k)` or `respond_failed(retryable=r,
-attempt=k)` from an open (Scheduled or Started) state whose attempt is not `k`: three catalog
-entries times `maximum_attempts - 1` stale values per open state. Accepting edges are the Rust
-ones, now labelled with the current attempt. `a_late_answer_from_an_earlier_attempt_is_not_found`
-in `tests_activity.py` shows a late attempt-1 completion and failure rejected while attempt 2
-runs.
+A task token names one attempt, so `respond_completed`, `respond_failed` and
+`record_heartbeat` take an `attempt` input, as `respond_canceled` does: an answer or heartbeat
+from another attempt of an open activity is rejected with `NOT_FOUND` and changes nothing. The
+Rust Model has no such input, so this is a deliberate difference from its graph. Reached states
+are unchanged. Every added edge is a `NOT_FOUND` self-loop of `respond_completed(attempt=k)`,
+`respond_failed(retryable=r, attempt=k)` or `record_heartbeat(attempt=k)` from an open
+(Scheduled or Started) state whose attempt is not `k`: four catalog entries times
+`maximum_attempts - 1` stale values per open state. Accepting edges are the Rust ones, now
+labelled with the current attempt. In `tests_activity.py`,
+`a_late_answer_from_an_earlier_attempt_is_not_found` shows a late attempt-1 completion and
+failure rejected while attempt 2 runs, and `a_late_heartbeat_from_an_earlier_attempt_is_not_found`
+a late attempt-1 heartbeat (and one naming a future attempt) rejected while attempt 2 heartbeats.
 
 The five `RespondFailed` progress claims cannot stay progress claims under this decision. An
 exact selector must give `attempt` a closed value, so `only(respond_failed(retryable=True))`
@@ -87,9 +89,9 @@ unfair. A mutant whose `respond_failed` precondition excludes a pending cancella
 (a cycle; a deadlock with one attempt) while the five asserts still hold. The protocol Model
 has the same claim over `Lifecycle.EXECUTING`.
 
-Not modelled, left for the realization (fn-326): an answer naming a future attempt of an open
-activity is rejected `NOT_FOUND` here like a past one, and an answer to a closed activity is
-disabled (no edge) rather than rejected. The server's actual responses to both decide whether
+Not modelled, left for the realization (fn-326): an answer or heartbeat naming a future attempt
+of an open activity is rejected `NOT_FOUND` here like a past one, and an answer or heartbeat to a
+closed activity is disabled (no edge) rather than rejected. The server's actual responses to both decide whether
 the Models need another rejection.
 
 ## Omitted
@@ -105,22 +107,24 @@ One-off evidence, not pinned: the agreement check below pins four of these World
 2026-12-10, `umpire check explore native` and `check explore tlc` (`UMPIRE_BACKENDS=require`)
 agreed on every World below: same outcome, all 21 claims hold, and TLC's distinct states
 equal the reached states. "Rust" is the Model before the late-answer decision, whose graph
-equals the Rust Model's; "now" adds the stale answers. Timeouts are ScheduleToStart, StartToClose,
-ScheduleToClose, Heartbeat (`-` absent).
+equals the Rust Model's; "now" adds the stale answers and heartbeats. After the late-heartbeat
+input (also 2026-12-10), `check explore native` recounted every World: states and depths are
+unchanged, and TLC's agreement was rerun only on the Worlds the agreement check pins. Timeouts are
+ScheduleToStart, StartToClose, ScheduleToClose, Heartbeat (`-` absent).
 
 | World | max | timeouts | states | edges (Rust) | edges (now) | depth |
 | --- | --- | --- | --- | --- | --- | --- |
-| default | 3 | 1,1,-,- | 21 | 96 | 150 | 6 |
-| absent | 3 | -,-,-,- | 18 | 84 | 138 | 6 |
-| s2s3 | 3 | 3,-,-,- | 27 | 132 | 222 | 7 |
-| stc3 | 3 | -,3,-,- | 33 | 219 | 345 | 8 |
-| s2c3 | 3 | -,-,3,- | 39 | 264 | 426 | 8 |
-| hb3 | 3 | -,-,-,3 | 33 | 219 | 345 | 8 |
-| stc1_s2c1_hb1 | 3 | -,1,1,1 | 21 | 96 | 150 | 6 |
-| stc1_hb1 | 3 | -,1,-,1 | 21 | 93 | 147 | 6 |
+| default | 3 | 1,1,-,- | 21 | 96 | 168 | 6 |
+| absent | 3 | -,-,-,- | 18 | 84 | 156 | 6 |
+| s2s3 | 3 | 3,-,-,- | 27 | 132 | 252 | 7 |
+| stc3 | 3 | -,3,-,- | 33 | 219 | 387 | 8 |
+| s2c3 | 3 | -,-,3,- | 39 | 264 | 480 | 8 |
+| hb3 | 3 | -,-,-,3 | 33 | 219 | 387 | 8 |
+| stc1_s2c1_hb1 | 3 | -,1,1,1 | 21 | 96 | 168 | 6 |
+| stc1_hb1 | 3 | -,1,-,1 | 21 | 93 | 165 | 6 |
 | all1_max1 | 1 | 1,1,1,1 | 7 | 20 | 20 | 2 |
-| all2 | 3 | 2,2,2,2 | 44 | 320 | 512 | 8 |
-| all3 | 3 | 3,3,3,3 | 87 | 747 | 1197 | 9 |
+| all2 | 3 | 2,2,2,2 | 44 | 320 | 576 | 8 |
+| all3 | 3 | 3,3,3,3 | 87 | 747 | 1347 | 9 |
 
 The five state invariants are inductive on every World.
 
@@ -137,7 +141,7 @@ Client actions, inputs and rejections are the feature Model's, so a refinement c
 | `Worker::Deliver(u8)` | `Matching.poll(attempt)`, a System action |
 | `Worker::Complete` | `Worker.respond_completed(attempt)` |
 | `Worker::Fail { retryable }` | `Worker.respond_failed(retryable, attempt)` |
-| `Worker::Heartbeat` | `Worker.record_heartbeat` |
+| `Worker::Heartbeat` | `Worker.record_heartbeat(attempt)` |
 | `Worker::AcknowledgeCancel(u8)` | `Worker.respond_canceled(attempt)` |
 | `#[internal] Timer::Tick` | `Deadline.tick`, a System action |
 | `#[effect] finish` | `close(result)`, which also sets the terminal outcome |
@@ -172,8 +176,9 @@ Deferred:
 `tests_protocol.py` runs the README's three minimal discriminators (a pending retryable
 failure closes Failed without retry; pending StartToClose and Heartbeat expiries close
 TimedOut with their cause), the acknowledgement trace, and a late attempt-1 answer rejected
-while attempt 2 runs. The Heartbeat trace needs its own World and runs in the `heartbeat`
-group (the command is in the file's docstring).
+while attempt 2 runs. The Heartbeat traces need their own World and run in the `heartbeat`
+group (the command is in the file's docstring): the pending Heartbeat expiry, and a heartbeat
+from the attempt that timed out on its heartbeat, rejected while attempt 2 heartbeats.
 
 ## Refinement
 
@@ -188,23 +193,24 @@ step (`Matching.poll`, `Deadline.tick`) either matches an `Activity` System step
 `umpire check explore native protocol.py` reports the relation on the default World;
 `../python-checks/tests/refinement.rs` pins it on the twelve selected Worlds of
 `../shared/protocol/activity/tests.rs` at the Rust bound of 4096 states. Every one holds. The
-edges are the protocol's edges with the stale answers, and the stutters are exactly the rejected
-stale `Matching.poll` edges, which change nothing in either Model.
+edges are the protocol's edges with the stale answers and heartbeats, and the stutters are
+exactly the rejected stale `Matching.poll` edges, which change nothing in either Model. A stale
+answer or heartbeat is a Client rejection that `Activity` makes too, so it is no stutter.
 
 | World | refinement Activity |
 | --- | --- |
 | 1/1,1,none,none | holds (22 edges, 0 stutters) |
-| 3/1,1,none,none | holds (252 edges, 30 stutters) |
-| 3/none,none,none,none | holds (141 edges, 18 stutters) |
-| 2/1,1,none,none | holds (107 edges, 9 stutters) |
+| 3/1,1,none,none | holds (282 edges, 30 stutters) |
+| 3/none,none,none,none | holds (159 edges, 18 stutters) |
+| 2/1,1,none,none | holds (116 edges, 9 stutters) |
 | 1/none,none,3,none | holds (53 edges, 0 stutters) |
-| 3/none,none,none,2 | holds (409 edges, 50 stutters) |
-| 3/3,3,3,3 | holds (1200 edges, 150 stutters) |
-| 2/1,1,1,1 | holds (72 edges, 6 stutters) |
-| 2/none,2,none,2 | holds (240 edges, 21 stutters) |
-| 3/3,1,3,none | holds (724 edges, 94 stutters) |
-| 2/none,3,3,2 | holds (507 edges, 45 stutters) |
-| 3/2,none,none,none | holds (186 edges, 24 stutters) |
+| 3/none,none,none,2 | holds (459 edges, 50 stutters) |
+| 3/3,3,3,3 | holds (1350 edges, 150 stutters) |
+| 2/1,1,1,1 | holds (78 edges, 6 stutters) |
+| 2/none,2,none,2 | holds (261 edges, 21 stutters) |
+| 3/3,1,3,none | holds (818 edges, 94 stutters) |
+| 2/none,3,3,2 | holds (552 edges, 45 stutters) |
+| 3/2,none,none,none | holds (210 edges, 24 stutters) |
 
 The Rust controls that edit the protocol state map or its graph are each one exact edit of
 `protocol.py`, pinned `refuted` with the action and kind of the reported failure:
@@ -277,22 +283,23 @@ One-off evidence, not pinned: the agreement check pins four of these Worlds. Nat
 agreed as for the Activity Model; all 17 claims hold on every World. "Rust" is
 the Model without the late-answer input, whose counts equal the Rust fixtures in
 `../shared/protocol/activity/expected/worlds.txt.snap`. Each added edge is again a `NOT_FOUND`
-self-loop of a stale `respond_completed` or `respond_failed`.
+self-loop of a stale `respond_completed`, `respond_failed` or `record_heartbeat`. The edges (now)
+were recounted natively after the late-heartbeat input, as for the Activity Model.
 
 | World | max | timeouts | states | edges (Rust) | edges (now) | depth |
 | --- | --- | --- | --- | --- | --- | --- |
 | 00 | 1 | 1,1,-,- | 9 | 22 | 22 | 2 |
-| 01 | 3 | 1,1,-,- | 37 | 162 | 252 | 6 |
-| 02 | 3 | -,-,-,- | 21 | 87 | 141 | 6 |
-| 03 (default) | 2 | 1,1,-,- | 23 | 80 | 107 | 4 |
+| 01 | 3 | 1,1,-,- | 37 | 162 | 282 | 6 |
+| 02 | 3 | -,-,-,- | 21 | 87 | 159 | 6 |
+| 03 (default) | 2 | 1,1,-,- | 23 | 80 | 116 | 4 |
 | 04 | 1 | -,-,3,- | 14 | 53 | 53 | 4 |
-| 05 | 3 | -,-,-,2 | 44 | 259 | 409 | 8 |
-| 06 | 3 | 3,3,3,3 | 90 | 750 | 1200 | 9 |
-| 07 | 2 | 1,1,1,1 | 16 | 54 | 72 | 4 |
-| 08 | 2 | -,2,-,2 | 33 | 177 | 240 | 7 |
-| 09 | 3 | 3,1,3,- | 69 | 442 | 724 | 7 |
-| 10 | 2 | -,3,3,2 | 59 | 372 | 507 | 8 |
-| 11 | 3 | 2,-,-,- | 27 | 114 | 186 | 6 |
+| 05 | 3 | -,-,-,2 | 44 | 259 | 459 | 8 |
+| 06 | 3 | 3,3,3,3 | 90 | 750 | 1350 | 9 |
+| 07 | 2 | 1,1,1,1 | 16 | 54 | 78 | 4 |
+| 08 | 2 | -,2,-,2 | 33 | 177 | 261 | 7 |
+| 09 | 3 | 3,1,3,- | 69 | 442 | 818 | 7 |
+| 10 | 2 | -,3,3,2 | 59 | 372 | 552 | 8 |
+| 11 | 3 | 2,-,-,- | 27 | 114 | 210 | 6 |
 
 ## Agreement check
 
@@ -312,14 +319,14 @@ make -C temporal model-python-validate   # with required TLC, about 1 min
 
 | Model | World | states | edges | edges without stale answers (= Rust) |
 | --- | --- | --- | --- | --- |
-| Activity | 3/1,1,none,none (default) | 21 | 150 | 96 |
-| Activity | 3/3,3,3,3 | 87 | 1197 | 747 |
-| Activity | 3/3,1,3,none | 45 | 504 | 306 |
-| Activity | 3/none,none,none,2 | 27 | 246 | 156 |
-| Protocol | 2/1,1,none,none (default) | 23 | 107 | 80 |
-| Protocol | 3/3,3,3,3 | 90 | 1200 | 750 |
-| Protocol | 2/none,3,3,2 | 59 | 507 | 372 |
-| Protocol | 3/3,1,3,none | 69 | 724 | 442 |
+| Activity | 3/1,1,none,none (default) | 21 | 168 | 96 |
+| Activity | 3/3,3,3,3 | 87 | 1347 | 747 |
+| Activity | 3/3,1,3,none | 45 | 570 | 306 |
+| Activity | 3/none,none,none,2 | 27 | 276 | 156 |
+| Protocol | 2/1,1,none,none (default) | 23 | 116 | 80 |
+| Protocol | 3/3,3,3,3 | 90 | 1350 | 750 |
+| Protocol | 2/none,3,3,2 | 59 | 552 | 372 |
+| Protocol | 3/3,1,3,none | 69 | 818 | 442 |
 
 A World is `maximum_attempts/schedule_to_start,start_to_close,schedule_to_close,heartbeat_timeout`.
 States are the same with and without the stale answers.

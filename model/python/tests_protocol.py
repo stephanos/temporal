@@ -123,3 +123,29 @@ def a_late_answer_from_an_earlier_attempt_is_not_found(p: Protocol):
     p.respond_completed(attempt=2)
     assert p.terminal_outcome == Terminal.COMPLETED
     assert p.retained_failure == Failure.START_TO_CLOSE
+
+
+@group("heartbeat")
+@scenario(
+    start=Protocol(
+        lifecycle=Lifecycle.QUEUED,
+        attempt=1,
+        cancellation_pending=False,
+        terminal_outcome=Terminal.NONE,
+        retained_failure=Failure.NONE,
+        queued_budget=None,
+        attempt_budget=None,
+        execution_budget=None,
+        heartbeat_budget=None,
+    )
+)
+def a_late_heartbeat_from_a_timed_out_attempt_is_not_found(p: Protocol):
+    p.poll(attempt=1)
+    p.tick()
+    assert p.retained_failure == Failure.HEARTBEAT
+    p.poll(attempt=2)
+    assert rejects(p.record_heartbeat(attempt=1), Rejection.NOT_FOUND)
+    p.record_heartbeat(attempt=2)
+    assert p.lifecycle == Lifecycle.EXECUTING
+    assert p.attempt == 2
+    assert p.heartbeat_budget == 1

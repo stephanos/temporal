@@ -4,8 +4,8 @@
 //! - Each case lowers its Model with the project's `lib/` imports, passes `validate()`, and the
 //!   interpreter reaches the pinned states and edges with every claim holding.
 //! - The edges include the stale `NOT_FOUND` answers of the owner's 2026-12-10 decision
-//!   (`respond_completed` or `respond_failed` naming another attempt). Without them each graph
-//!   has the Rust Model's edge count, which the case pins too.
+//!   (`respond_completed`, `respond_failed` or `record_heartbeat` naming another attempt).
+//!   Without them each graph has the Rust Model's edge count, which the case pins too.
 //! - With `UMPIRE_BACKENDS=require` (nextest's `jvm` group; outside nextest
 //!   `UMPIRE_TLC_UNGROUPED=1`), TLC checks the emitted module too: the same class, the same
 //!   reached states and the same verdict per claim. Each such case writes TLC's output and the
@@ -75,42 +75,42 @@ const PROTOCOL: Model = Model {
 
 #[test]
 fn activity_default() {
-    agree(&ACTIVITY, "3/1,1,none,none", 21, 150, 96);
+    agree(&ACTIVITY, "3/1,1,none,none", 21, 168, 96);
 }
 
 #[test]
 fn activity_all_three() {
-    agree(&ACTIVITY, "3/3,3,3,3", 87, 1197, 747);
+    agree(&ACTIVITY, "3/3,3,3,3", 87, 1347, 747);
 }
 
 #[test]
 fn activity_short_attempt_under_global() {
-    agree(&ACTIVITY, "3/3,1,3,none", 45, 504, 306);
+    agree(&ACTIVITY, "3/3,1,3,none", 45, 570, 306);
 }
 
 #[test]
 fn activity_heartbeat_only() {
-    agree(&ACTIVITY, "3/none,none,none,2", 27, 246, 156);
+    agree(&ACTIVITY, "3/none,none,none,2", 27, 276, 156);
 }
 
 #[test]
 fn protocol_default() {
-    agree(&PROTOCOL, "2/1,1,none,none", 23, 107, 80);
+    agree(&PROTOCOL, "2/1,1,none,none", 23, 116, 80);
 }
 
 #[test]
 fn protocol_all_three() {
-    agree(&PROTOCOL, "3/3,3,3,3", 90, 1200, 750);
+    agree(&PROTOCOL, "3/3,3,3,3", 90, 1350, 750);
 }
 
 #[test]
 fn protocol_no_waiting_deadline() {
-    agree(&PROTOCOL, "2/none,3,3,2", 59, 507, 372);
+    agree(&PROTOCOL, "2/none,3,3,2", 59, 552, 372);
 }
 
 #[test]
 fn protocol_short_attempt_under_global() {
-    agree(&PROTOCOL, "3/3,1,3,none", 69, 724, 442);
+    agree(&PROTOCOL, "3/3,1,3,none", 69, 818, 442);
 }
 
 /// A Model file of the project and the names of its claims, every one expected to hold.
@@ -140,7 +140,8 @@ fn agree(model: &Model, world: &str, states: usize, edges: usize, rust_edges: us
         .filter(|edge| {
             let entry = interpreter.render_entry(&interpreter.catalog()[edge.entry]);
             let answer = entry.starts_with("Worker.respond_completed(")
-                || entry.starts_with("Worker.respond_failed(");
+                || entry.starts_with("Worker.respond_failed(")
+                || entry.starts_with("Worker.record_heartbeat(");
             answer && interpreter.render_outcome(edge.emitted.outcome) == "NOT_FOUND"
         })
         .count();

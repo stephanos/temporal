@@ -156,9 +156,15 @@ class Protocol(Model, world=World, refines=Activity):
             self.close(Terminal.FAILED)
 
     @action(Worker)
-    def record_heartbeat(self):
-        """Reset the heartbeat interval; the response reports the existing pending bit."""
-        assert self.lifecycle == Lifecycle.EXECUTING  # noqa: UMP313
+    def record_heartbeat(self, attempt: int = between(1, World.maximum_attempts)):
+        """Reset the heartbeat interval; the response reports the existing pending bit.
+
+        A heartbeat from another attempt is not found.
+        """
+        assert self.lifecycle == Lifecycle.EXECUTING or self.stale(attempt)  # noqa: UMP313
+        if attempt != self.attempt:
+            raise Rejection.NOT_FOUND
+
         self.heartbeat_budget = countdown.arm(World.heartbeat_timeout)
         assert self.only_heartbeat_reset, "heartbeat resets only its interval"
 

@@ -49,17 +49,17 @@ fn refine(source: &str, world: &str, budget: usize) -> (RefinementCheck, usize) 
 /// The twelve selected Worlds with their pinned edges and stutters.
 const SELECTED: [(&str, usize, usize); 12] = [
     ("1/1,1,none,none", 22, 0),
-    ("3/1,1,none,none", 252, 30),
-    ("3/none,none,none,none", 141, 18),
-    ("2/1,1,none,none", 107, 9),
+    ("3/1,1,none,none", 282, 30),
+    ("3/none,none,none,none", 159, 18),
+    ("2/1,1,none,none", 116, 9),
     ("1/none,none,3,none", 53, 0),
-    ("3/none,none,none,2", 409, 50),
-    ("3/3,3,3,3", 1200, 150),
-    ("2/1,1,1,1", 72, 6),
-    ("2/none,2,none,2", 240, 21),
-    ("3/3,1,3,none", 724, 94),
-    ("2/none,3,3,2", 507, 45),
-    ("3/2,none,none,none", 186, 24),
+    ("3/none,none,none,2", 459, 50),
+    ("3/3,3,3,3", 1350, 150),
+    ("2/1,1,1,1", 78, 6),
+    ("2/none,2,none,2", 261, 21),
+    ("3/3,1,3,none", 818, 94),
+    ("2/none,3,3,2", 552, 45),
+    ("3/2,none,none,none", 210, 24),
 ];
 
 #[test]
