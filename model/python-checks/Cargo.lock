@@ -2226,6 +2226,7 @@ dependencies = [
 name = "temporal-python-checks"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
  "umpire-cli",
  "umpire-compare",
  "umpire-frontend",

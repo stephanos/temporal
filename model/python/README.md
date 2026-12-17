@@ -10,6 +10,8 @@ One Umpire Python project for the Temporal consumer, so its Models share `lib/`:
   World or Model.
 - `lib/deadlines.py`: Temporal's `TimeoutType`, the `Expired` fact and `expiring`, the one place
   that orders the deadlines (see [Expiry facts](#expiry-facts)).
+- `activity_history.py`: a log realization that judges a recorded Workflow Event History against
+  `Activity` (`umpire judge --log`); see `../python-checks/testdata/history/README.md`.
 - `tests_activity.py`, `tests_protocol.py`: scenarios and a search on each Model's default World,
   and groups that need their own World.
 

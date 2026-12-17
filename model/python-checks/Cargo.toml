@@ -10,6 +10,10 @@ publish = false
 
 [workspace]
 
+# The flattener in `src/history.rs`; the checks themselves are dev-dependencies.
+[dependencies]
+serde_json = "1.0"
+
 [dev-dependencies]
 # `umpire test` in-process, to run the scenarios on a mutant.
 umpire-cli = { path = "../../../umpire/crates/umpire-cli" }
