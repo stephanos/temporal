@@ -1,6 +1,7 @@
 # The Temporal consumer's Python Model project: `umpire check explore native model/python` runs it
-# in place with the World default below, and `umpire test model/python` runs its tests on the same
-# World. `extra-paths` names the stubs-only `umpire` package of the sibling framework checkout.
+# in place with the World defaults below, and `umpire test model/python` runs its tests on the same
+# Worlds. The Update Model has no World: its store starts open and `close_workflow` closes it.
+# `extra-paths` names the stubs-only `umpire` package of the sibling framework checkout.
 [project]
 name = "temporal-models"
 version = "0.0.0"
