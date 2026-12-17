@@ -11,8 +11,8 @@
 //!
 //! The Update Model's seven seeded mutants (fn-332.2) are each one exact edit of `update.py`. Each
 //! one's graph differs from the healthy one, and each refutes a named claim or fails a named
-//! scenario of `tests_update.py`; both are pinned. The Update intent variant (fn-332.3) states three
-//! behaviours that the server does not have, and its three refutations are pinned the same way.
+//! scenario of `tests_update.py`; both are pinned. The Update intent variant (fn-332.3) states four
+//! behaviours that the server does not have, and its four refutations are pinned the same way.
 
 mod common;
 
@@ -527,16 +527,21 @@ fn every_update_mutant_differs_and_is_caught() {
     assert_eq!(actual, expected);
 }
 
-/// `update_intent.py` states three behaviours that the server's Update API does not have, so its
+/// `update_intent.py` states four behaviours that the server's Update API does not have, so its
 /// checker refutes exactly those claims and no healthy one (fn-332.3). `conformance/update` replays
 /// each refutation against the package.
 #[test]
-fn the_update_intent_variant_refutes_exactly_its_three_claims() {
+fn the_update_intent_variant_refutes_exactly_its_four_claims() {
     let (_, mut refuted, failures) = explored("update_intent", &source("update_intent"), None);
     assert_eq!(failures, 0);
     refuted.sort();
     assert_eq!(
         refuted,
-        ["aborted_leaves_registry", "no_waiter_left_behind", "rejection_reported_distinctly"]
+        [
+            "aborted_leaves_registry",
+            "no_delivered_waiter_left_behind",
+            "no_waiter_left_behind",
+            "rejection_reported_distinctly"
+        ]
     );
 }

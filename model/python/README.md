@@ -12,7 +12,7 @@ One Umpire Python project for the Temporal consumer, so its Models share `lib/`:
   that orders the deadlines (see [Expiry facts](#expiry-facts)).
 - `update.py`: one Workflow Update in one Update Registry lifetime, authored from
   `service/history/workflow/update` (see [The Update Model](#the-update-model)).
-- `update_intent.py`: a variant of `Update` with three intended behaviours the server does not
+- `update_intent.py`: a variant of `Update` with four intended behaviours the server does not
   have, refuted on purpose; `../conformance/update` replays each refutation against the package
   (see [Findings](../conformance/update/README.md#findings)).
 - `activity_history.py`: a log realization that judges a recorded Workflow Event History against

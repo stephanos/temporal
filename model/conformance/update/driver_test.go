@@ -33,7 +33,7 @@ import (
 const (
 	updateID          = "update-1"
 	startedEventID    = 5
-	sequencingEventID = 2203
+	sequencingEventID = startedEventID - 1 // the event before the one that started the task
 	firstEventID      = 100
 )
 
@@ -100,6 +100,13 @@ type driver struct {
 	nextEventID                      int64
 	respondKind                      string // the outcome kind of the response being written
 	delivering                       string // the protocol message being delivered
+	acceptedID                       int64  // the event the last acceptance wrote
+	wrote                            string // the write the package made since its last registration
+
+	request *updatepb.Request // the request the Update was admitted with
+	sent    []*protocolpb.Message
+	// writes are the events and rejections the package wrote to the store, in order.
+	writes []string
 
 	// Evidence: the Go calls made, the errors they returned and the callbacks they invoked, in order.
 	calls []string
@@ -119,6 +126,13 @@ func (d *driver) reset(ctx context.Context) {
 
 func (d *driver) call(format string, args ...any) {
 	d.calls = append(d.calls, fmt.Sprintf(format, args...))
+}
+
+// goCall logs a call into the package, and forgets the last state change it logged, so that a
+// registration is always read against a change the call itself made.
+func (d *driver) goCall(format string, args ...any) {
+	d.log.transition = nil
+	d.call(format, args...)
 }
 
 func (d *driver) resident() bool { return d.registry.Len() == 1 }
@@ -148,11 +162,12 @@ func (d *driver) admit(ctx context.Context, immediate bool) (step, error) {
 	if immediate {
 		store = d.now
 	}
-	d.call("Admit(immediate=%v)", immediate)
-	err = upd.Admit(&updatepb.Request{
+	d.goCall("Admit(immediate=%v)", immediate)
+	d.request = &updatepb.Request{
 		Meta:  &updatepb.Meta{UpdateId: updateID},
 		Input: &updatepb.Input{Name: "update"},
-	}, store)
+	}
+	err = upd.Admit(d.request, store)
 	switch {
 	case err == nil:
 		return d.done(nil)
@@ -167,11 +182,34 @@ func (d *driver) send(ctx context.Context) (step, error) {
 	if d.cleared {
 		return step{disabled: true}, nil
 	}
-	d.call("Registry.Send")
-	if len(d.registry.Send(ctx, false, startedEventID)) == 0 {
+	d.goCall("Registry.Send")
+	messages := d.registry.Send(ctx, false, startedEventID)
+	if len(messages) == 0 {
 		return step{disabled: true}, nil
 	}
+	if err := d.checkEnvelope(messages); err != nil {
+		return step{}, err
+	}
+	d.sent = append(d.sent, messages...)
 	return d.done(nil)
+}
+
+// checkEnvelope requires the outgoing message to be the Update's request, addressed as a worker
+// answers it: the one the acceptance and rejection of this driver reply to.
+func (d *driver) checkEnvelope(messages []*protocolpb.Message) error {
+	if len(messages) != 1 {
+		return fmt.Errorf("Send returned %d messages for one Update", len(messages))
+	}
+	m := messages[0]
+	body, err := m.GetBody().UnmarshalNew()
+	if err != nil {
+		return err
+	}
+	if m.GetId() != updateID+"/request" || m.GetProtocolInstanceId() != updateID ||
+		m.GetEventId() != sequencingEventID || !proto.Equal(body, d.request) {
+		return fmt.Errorf("Send returned the envelope %v", m)
+	}
+	return nil
 }
 
 // message delivers one protocol message to the handle. The package reports a message in the wrong
@@ -185,7 +223,7 @@ func (d *driver) message(name string, body proto.Message) (step, error) {
 		return step{}, err
 	}
 	d.delivering = name
-	d.call("OnProtocolMessage(%s)", name)
+	d.goCall("OnProtocolMessage(%s)", name)
 	asserted := d.log.softAsserts
 	err = d.handle.OnProtocolMessage(&protocolpb.Message{ProtocolInstanceId: updateID, Body: packed}, d.events)
 	if err == nil {
@@ -242,7 +280,7 @@ func (d *driver) abort(reason string) (step, error) {
 	if d.cleared || !ok || d.registry.Len() == 0 || len(d.buf.pairs) > 0 {
 		return step{disabled: true}, nil
 	}
-	d.call("Registry.Abort(%s)", r)
+	d.goCall("Registry.Abort(%s)", r)
 	d.registry.Abort(r)
 	return d.done(nil)
 }
@@ -253,7 +291,7 @@ func (d *driver) abortAccepted() (step, error) {
 	if d.cleared || d.canAdd || d.registry.Len() == 0 || phase != "PROVISIONALLY_ACCEPTED" && phase != "ACCEPTED" {
 		return step{disabled: true}, nil
 	}
-	d.call("Registry.AbortAccepted(WorkflowCompleted)")
+	d.goCall("Registry.AbortAccepted(WorkflowCompleted)")
 	d.registry.AbortAccepted(update.AbortReasonWorkflowCompleted, d.buf)
 	return d.done(nil)
 }
@@ -262,7 +300,7 @@ func (d *driver) clear() (step, error) {
 	if d.cleared {
 		return step{disabled: true}, nil
 	}
-	d.call("Registry.Clear")
+	d.goCall("Registry.Clear")
 	d.registry.Clear()
 	d.cleared = true
 	return d.done(nil)
@@ -333,6 +371,10 @@ func (d *driver) done(facts []fact) (step, error) {
 	}
 	err := d.err
 	d.err = nil
+	if err == nil && len(d.log.problems) > 0 {
+		err = errors.New(d.log.problems[0])
+	}
+	d.log.problems = nil
 	return step{facts: facts}, err
 }
 
@@ -415,19 +457,36 @@ type eventStore struct {
 	d *driver
 }
 
-func (s *eventStore) AddWorkflowExecutionUpdateAcceptedEvent(string, string, int64, *updatepb.Request) (*historypb.HistoryEvent, error) {
-	s.d.pendingAccepted++
-	s.d.nextEventID++
-	return &historypb.HistoryEvent{EventId: s.d.nextEventID}, nil
+func (s *eventStore) AddWorkflowExecutionUpdateAcceptedEvent(id, messageID string, sequencingID int64, request *updatepb.Request) (*historypb.HistoryEvent, error) {
+	d := s.d
+	if id != updateID || messageID != updateID+"/request" || sequencingID != sequencingEventID ||
+		!proto.Equal(request, d.request) {
+		d.err = fmt.Errorf("UpdateAccepted written for %q, message %q, sequencing %d, request %v", id, messageID, sequencingID, request)
+	}
+	d.pendingAccepted++
+	d.nextEventID++
+	d.acceptedID = d.nextEventID
+	d.wrote = "accepted"
+	d.writes = append(d.writes, fmt.Sprintf("UpdateAccepted(event %d, message %s, sequencing %d, request attached)",
+		d.nextEventID, messageID, sequencingID))
+	return &historypb.HistoryEvent{EventId: d.nextEventID}, nil
 }
 
-func (s *eventStore) AddWorkflowExecutionUpdateCompletedEvent(_ int64, resp *updatepb.Response) (*historypb.HistoryEvent, error) {
-	s.d.respondKind = "SUCCESS"
+func (s *eventStore) AddWorkflowExecutionUpdateCompletedEvent(acceptedEventID int64, resp *updatepb.Response) (*historypb.HistoryEvent, error) {
+	d := s.d
+	d.respondKind = "SUCCESS"
 	if resp.GetOutcome().GetFailure() != nil {
-		s.d.respondKind = "FAILURE"
+		d.respondKind = "FAILURE"
 	}
-	s.d.nextEventID++
-	return &historypb.HistoryEvent{EventId: s.d.nextEventID}, nil
+	if acceptedEventID != d.acceptedID || resp.GetMeta().GetUpdateId() != updateID {
+		d.err = fmt.Errorf("UpdateCompleted written for accepted event %d (last written %d), update %q",
+			acceptedEventID, d.acceptedID, resp.GetMeta().GetUpdateId())
+	}
+	d.nextEventID++
+	d.wrote = "completed"
+	d.writes = append(d.writes, fmt.Sprintf("UpdateCompleted(event %d, accepted event %d, %s)",
+		d.nextEventID, acceptedEventID, d.respondKind))
+	return &historypb.HistoryEvent{EventId: d.nextEventID}, nil
 }
 
 func (s *eventStore) AddWorkflowExecutionOptionsUpdatedEvent(
@@ -441,7 +500,14 @@ func (s *eventStore) AddWorkflowExecutionOptionsUpdatedEvent(
 
 func (s *eventStore) CanAddEvent() bool { return s.d.canAdd }
 
-func (s *eventStore) RejectWorkflowExecutionUpdate(string, *failurepb.Failure) error { return nil }
+func (s *eventStore) RejectWorkflowExecutionUpdate(id string, failure *failurepb.Failure) error {
+	if id != updateID || !proto.Equal(failure, rejectionFailure) {
+		s.d.err = fmt.Errorf("rejection written for %q with failure %v", id, failure)
+	}
+	s.d.wrote = "rejected"
+	s.d.writes = append(s.d.writes, "UpdateRejected("+id+")")
+	return nil
+}
 
 func (s *eventStore) HasRequestID(string) bool { return false }
 
@@ -464,6 +530,9 @@ type recordingBuffer struct {
 
 func (b *recordingBuffer) OnAfterCommit(f func(context.Context)) {
 	p, err := b.d.log.registration(b.d)
+	if err == nil {
+		err = b.d.checkWrite(p.call)
+	}
 	if err != nil {
 		b.d.err = err
 		p = &pair{call: "?"}
@@ -475,6 +544,19 @@ func (b *recordingBuffer) OnAfterCommit(f func(context.Context)) {
 	}
 	b.pairs = append(b.pairs, p)
 	b.buf.OnAfterCommit(p.commit)
+}
+
+// checkWrite requires the registration of a call to follow the store write that makes it durable,
+// and no other: an acceptance writes UpdateAccepted, a response UpdateCompleted and a rejection
+// tells the store, while an admission and an abort write nothing.
+func (d *driver) checkWrite(call string) error {
+	want := map[string]string{"ACCEPT": "accepted", "RESPOND": "completed", "REJECT": "rejected"}[call]
+	got := d.wrote
+	d.wrote = ""
+	if got != want {
+		return fmt.Errorf("%s registered callbacks after the store write %q, not %q", call, got, want)
+	}
+	return nil
 }
 
 func (b *recordingBuffer) OnAfterRollback(f func(context.Context)) {
@@ -520,6 +602,7 @@ type captureLogger struct {
 	last        string // the state the package last logged, in the Model's spelling
 	transition  *[2]string
 	errors      []string // every message logged at Error
+	problems    []string // log lines that do not name this Update and a state change
 	softAsserts int
 }
 
@@ -529,14 +612,20 @@ func (l *captureLogger) Debug(msg string, tags ...tag.Tag) {
 	if msg != "update state change" {
 		return
 	}
-	var from, to string
+	var from, to, id string
 	for _, t := range tags {
 		switch t.Key() {
 		case "from-state":
 			from = modelName(fmt.Sprint(t.Value()))
 		case "to-state":
 			to = modelName(fmt.Sprint(t.Value()))
+		case "update-id":
+			id = fmt.Sprint(t.Value())
 		}
+	}
+	if id != updateID || from == "" || to == "" || from == to {
+		l.problems = append(l.problems, fmt.Sprintf("update state change for %q from %q to %q", id, from, to))
+		return
 	}
 	l.last = to
 	l.transition = &[2]string{from, to}

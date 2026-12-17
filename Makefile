@@ -480,8 +480,8 @@ umpire-check-model-slice:
 # Drives the Update Model against the unmodified service/history/workflow/update package in
 # process (model/conformance/update/README.md). Generation runs first, and the intent Model's
 # refutations are written to a fresh records directory under the ignored gen/ that the findings
-# replay, so a run never reads a record of an older Model. Every test listed here must leave a
-# pass record.
+# replay, so a run never reads a record of an older Model. A lock directory serializes runs,
+# which share the generated modules. Every test listed here must leave a pass record.
 UMPIRE_UPDATE_TESTS = TestGuard TestIdentity TestIntentGuard TestCover \
 	TestWitnessesAreTheScenarios TestWitness \
 	TestWitness/accept_and_respond_commit_in_registration_order \
@@ -506,18 +506,22 @@ UMPIRE_UPDATE_TESTS = TestGuard TestIdentity TestIntentGuard TestCover \
 	TestWitness/a_completed_workflow_fails_an_accepted_update \
 	TestWitness/a_failed_task_aborts_an_unsent_update_by_server \
 	TestControl TestControl/cleared-commit TestControl/reverse-apply TestControl/commit-cancels \
-	TestFindingNoWaiterLeftBehind TestObservationAbortedLeavesRegistry TestObservationRejectionReportedDistinctly
+	TestWaitersWakeAfterTheOutcome TestWaitersWakeAfterTheOutcome/the_response_settled_in_the_same_commit \
+	TestWaitersWakeAfterTheOutcome/the_abort_settled_in_the_same_commit \
+	TestFindingNoDeliveredWaiterLeftBehind TestFindingNoWaiterLeftBehind TestObservationAbortedLeavesRegistry TestObservationRejectionReportedDistinctly
 
 .PHONY: umpire-check-update-conformance
 umpire-check-update-conformance:
 	@printf $(COLOR) "Check the Update Model against the update package..."
 	@set -eu; \
+		temporal=$$(pwd -P); module="$$temporal/model/conformance/update"; lock="$$module/.gen.lock"; \
+		until mkdir "$$lock" 2>/dev/null; do sleep 1; done; \
 		temporary=$$(mktemp "$${TMPDIR:-/tmp}/umpire-update-conformance.XXXXXXXXXX"); \
-		trap 'rm -f "$$temporary"' EXIT HUP INT TERM; \
+		trap 'rm -f "$$temporary"; rmdir "$$lock"' EXIT HUP INT TERM; \
 		status=0; \
-		( temporal=$$(pwd -P) umpire=$$(cd ../umpire && pwd -P) && \
-			module="$$temporal/model/conformance/update" && \
-			records="$$module/gen/records-$$(date +%Y%m%d%H%M%S)" && \
+		( umpire=$$(cd ../umpire && pwd -P) && \
+			mkdir -p "$$module/gen" && \
+			records=$$(mktemp -d "$$module/gen/records.XXXXXX")/records && \
 			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
 				check explore native --record-out "$$records" "$$temporal/model/python/update_intent.py" && \
 			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \

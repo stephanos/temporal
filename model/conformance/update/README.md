@@ -13,7 +13,7 @@ git-ignored and never committed.
 | `cover_test.go` | `RunCover` on the Model's empty World |
 | `witness_test.go` | 21 `harness.Run` witnesses, one per scenario of `tests_update.py`, with the Go evidence of each |
 | `control_test.go` | three `harness.Drive` controls that seed a defect into the shim |
-| `findings_test.go` | the `Subject` for `update_intent.py`, a second adapter over the same driver, and three `ReproduceRecord` tests |
+| `findings_test.go` | the `Subject` for `update_intent.py`, a second adapter over the same driver, and four `ReproduceRecord` tests |
 
 ## Command
 
@@ -43,9 +43,13 @@ mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p u
   GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./...
 ```
 
-`--record-out` fails with `File exists` when the directory exists, so a second run of the command
-needs another directory (the tests read `UMPIRE_UPDATE_RECORDS`, else `gen/records`); the make
-target names a new one each run. The `--module` path must be dotted. `-ldflags=-w` skips DWARF,
+`--record-out` exits 2 with `File exists`, naming a record file such as
+`no_waiter_left_behind.txtpb`, when the directory already holds records, so a second run of the
+command needs another directory (the tests read `UMPIRE_UPDATE_RECORDS`, else `gen/records`).
+The make target takes a fresh `mktemp -d` parent under `gen/` for each run. It also holds the lock
+directory `.gen.lock` for the whole run, because every run writes the same generated modules,
+so a second invocation waits for the first. After a killed run, remove the empty lock with
+`rmdir`. The `--module` path must be dotted. `-ldflags=-w` skips DWARF,
 which the sandboxed macOS build needs because it has no `dsymutil`.
 
 ## Identity
@@ -70,6 +74,20 @@ logger is never used: it can fail a test on a soft assertion, which a witness ex
 | `effects` | the callback pairs registered and not yet applied or cancelled, in order: a recording wrapper of `effect.Buffer` |
 | `can_add_event` | the store flag, set false by `close_workflow` |
 | `cleared` | whether the driver called `Registry.Clear`, directly or through `force_terminate` |
+
+Four readings are inferred rather than read from a field of the package. `phase` is the last logged
+`to-state`, because the state is unexported: `ProvisionallyCompletedAfterAccepted`, which the
+package assigns without logging (`update.go:681`, `:695`), is never visible between calls. `effects`
+`prev` and `call` come from the logged change before a registration, and `sets` from the table
+below. `accepted_events` and the events' ids come from the fake store. `cleared` is the driver's
+own flag. The driver therefore rejects what would make these readings unsound, as harness errors:
+a log line for another Update id or without a real change of state, a registration that does not
+follow a state change made by the same call, and a registration that does not follow the store
+write that its call makes (an acceptance writes `UpdateAccepted`, a response `UpdateCompleted`, a
+rejection tells the store). It also checks what the package sends and writes: the outbound message
+of `Registry.Send` (id `update-1/request`, instance id, sequencing event 4, the admitted request),
+the acceptance's message id, sequencing id and request, the response's accepted event id and the
+rejection's failure. Replies use the sequencing id that `Send` supplied.
 
 How `client` reads:
 
@@ -133,18 +151,28 @@ its effect on the registry is the Subject's own.
 ## Witnesses
 
 `TestWitness` has one subtest for each of the 21 scenarios of `tests_update.py`, named as the
-scenario is, and `TestWitnessesAreTheScenarios` fails when the two lists differ. Each subtest drives
+scenario is, and `TestWitnessesAreTheScenarios` fails when the two lists differ, or when a witness's actions are
+not the scenario's, parsed from the decorated functions of `tests_update.py`. Each subtest also
+requires the events and rejections the package wrote to the store, with their ids. Each subtest drives
 the scenario's steps with `harness.Run` from the Model's start, so every step must be explained
 with the full state observed, and then requires the exact log of what the package did: the Go
-calls, the errors it returned and the callbacks it invoked. Five of the scenarios add a pin:
+calls, the errors it returned and the callbacks it invoked. Seven of the scenarios add a pin:
 
 | Scenario | Pin |
 | --- | --- |
-| `a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent` | no registry holds the handle, and a waiter for acceptance is told ADMITTED at its soft timeout (a `nil` error), or gets its caller's deadline error: no future was set |
-| `clearing_a_sent_update_aborts_it_by_server` | the same waiter returns `AbortedByServerErr` at once |
+| `accept_and_respond_commit_in_registration_order` | the outbound envelope, and the acceptance's event id as `AcceptedEventID()` |
+| `a_rolled_back_acceptance_from_admitted_restores_admitted`, `..._from_sent_restores_sent` | `AcceptedEventID()` is `common.EmptyEventID` after the rollback |
+| `a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent` | no registry holds the handle, and a waiter for acceptance is told ADMITTED (a `nil` error) when its soft timeout is zero, or gets its caller's expired deadline's error: no future was set. Both probes return at once, and a settled future would answer them |
+| `clearing_a_sent_update_aborts_it_by_server` | the same zero-timeout waiter returns `AbortedByServerErr` |
 | `a_valid_rejection_completes_the_update` | the stage is COMPLETED and the failure is the rejection's |
 | `a_message_in_the_wrong_state_is_invalid` | three failed soft assertions, one per message |
 | `a_completed_workflow_aborts_a_sent_update_with_an_error` | the aborted Update stays in the registry, and `FindOrCreate` returns the same handle as already existing |
+
+`TestWaitersWakeAfterTheOutcome` runs in a `testing/synctest` bubble and parks a waiter for
+acceptance on the accepted future before a commit that accepts and settles the Update in one
+transaction, by a response and by an abort. It must read COMPLETED with the outcome, the order that
+`update.go:681` and `:695` document. The race that the order prevents is not forced, so a regression
+can pass a run, but a failing run is one.
 
 ## Cover
 
@@ -166,16 +194,26 @@ leave it unexplained at the named step of a witness that the healthy shim passes
 
 ## Findings
 
-`update_intent.py` is a variant of `Update` that adds three claims of intended behaviour, each
+`update_intent.py` is a variant of `Update` that adds four claims of intended behaviour, each
 refuted by the server as it is. `umpire check explore native --record-out` writes the shortest
 refutation of each as a judged record, and `ReproduceRecord` drives the unmodified package along
 it: the test passes if and only if the package refutes the same claim at the record's last step.
 
 | Claim | Steps | Reading |
 | --- | --- | --- |
-| `no_waiter_left_behind` | 5: `admit, close_workflow, accept, clear, rollback` | **Defect.** Once the registry is cleared and nothing is pending, a live Update that no registry holds is never settled: `Clear` skips the provisionally aborted Update (`abort_reason.go:48`) and the rollback restores its earlier state, so a waiter hangs. The fn-332.2 Codex review confirmed it in production |
+| `no_delivered_waiter_left_behind` | 6: `admit, send, close_workflow, accept, clear, rollback` | **Defect, the production case.** A worker can send a close-workflow command with a trailing Acceptance for an Update it was sent. The handler processes messages that have no PROTOCOL_MESSAGE command after the commands (`workflow_task_completed_handler.go:203-211`, `:431`), and a closed store makes the Acceptance queue a provisional abort (`update.go:533`). A persistence error then clears the registry before `effects.Cancel` (`context.go:898-900` calling `Clear` at `:174`, then `respondworkflowtaskcompleted/api.go:702`). `Clear` skips the provisionally aborted Update (`abort_reason.go:48`) and drops the map, and the rollback restores Sent (`update.go:308-312`) without settling either future. The caller is told ADMITTED at its soft timeout, or gets its own deadline error. The fn-332.2 Codex review confirmed it in production |
+| `no_waiter_left_behind` | 5: `admit, close_workflow, accept, clear, rollback` | **The same defect** for an Update that was never sent: the rollback restores Admitted. It is the checker's shortest path but omits the delivery that production has |
 | `aborted_leaves_registry` | 2: `admit, abort(WORKFLOW_COMPLETED)` | **For the owner.** An aborted Update stays in the registry until `Clear`, because `registry.go:86-87` excludes only completed and rejected Updates, and a retry then finds it. It may be intended |
 | `rejection_reported_distinctly` | 3: `admit, reject, commit` | **For the owner.** A rejection reads as COMPLETED with the rejection failure, as the API's lifecycle enum has no REJECTED stage. It is the API's contract, not a server defect |
+
+A fifth observation has no record, because the Update API is outside the package:
+
+- **For the owner: the link `Reason` of a failed Update.** `updateworkflow/api.go:286` tests only
+  that the outcome is a failure and the stage COMPLETED, then sets the response's link `Reason:
+  "Update rejected"` (`:294`). `statusCompleted` (`status.go:40`) and `statusRejected`
+  (`status.go:31`) give the same shape, and `Find` builds a completed handle from the store
+  (`registry.go:497`), so a worker's failure after a durable acceptance gets the reason of a
+  rejection. It may be intended; it is not a claim here.
 
 The witnesses pin the same behaviour, so a fix of the server changes a witness as well. The records
 are regenerated by the command and never committed.

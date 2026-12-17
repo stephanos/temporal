@@ -13,14 +13,14 @@ import (
 	iharness "temporal.local/umpire/updateintent/updateintent/harness"
 )
 
-// The Update Model of update_intent.py adds three claims of intended behaviour that the server's
+// The Update Model of update_intent.py adds four claims of intended behaviour that the server's
 // behaviour refutes. `umpire check explore native --record-out` writes each refutation as a judged
 // record (under the ignored gen/, never committed); ReproduceRecord drives the unmodified package along it and
 // passes if and only if the package refutes the same claim at the record's last step. The records
 // are read by a Subject over the variant's generated package, a second adapter over the same driver.
 
 // ReviewedIntentIRHash is the IRHash of the variant this adapter was reviewed against.
-const ReviewedIntentIRHash = "5d512f1be29a64165cd0b99a1f6de7d098bc2dd044a035911973b0ccc65cd312"
+const ReviewedIntentIRHash = "45d16c9316c55f207afa5a6659b63e58bcb93455844b7d1db608007b6c5672e4"
 
 func TestIntentGuard(t *testing.T) {
 	require.Equal(t, ReviewedIntentIRHash, intent.IRHash,
@@ -42,11 +42,20 @@ func intentCase(t *testing.T, claim string, steps int) {
 	require.Equal(t, steps, res.StepsExecuted, "the record is the checker's shortest counterexample")
 }
 
-// The server's defect: a waiter hangs. Once the registry is cleared and nothing is pending, a
-// live Update that no registry holds is never settled. The counterexample is the persistence-error
-// path of the witness
-// a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent, one step shorter: a closed
-// workflow aborts the acceptance, Clear skips it, and the rollback restores Admitted.
+// The server's defect: a waiter hangs. The worker closes the workflow and sends a trailing
+// Acceptance for an Update it was sent (the handler processes messages that have no
+// PROTOCOL_MESSAGE command after the commands, workflow_task_completed_handler.go:203-211, and a
+// closed store aborts instead, update.go:533), the buffer holds a provisional abort, and a
+// persistence error then clears the registry before effects.Cancel (context.go:174 from :898,
+// then respondworkflowtaskcompleted/api.go:702). Clear skips the provisionally aborted Update
+// (abort_reason.go:48) and drops the map, and Cancel restores Sent (update.go:308-312) without
+// settling either future. This is the production case.
+func TestFindingNoDeliveredWaiterLeftBehind(t *testing.T) {
+	intentCase(t, "no_delivered_waiter_left_behind", 6)
+}
+
+// The same defect for an Update that was never sent, which the checker finds one step sooner:
+// the rollback restores Admitted, so it omits the delivery that production has.
 func TestFindingNoWaiterLeftBehind(t *testing.T) {
 	intentCase(t, "no_waiter_left_behind", 5)
 }
