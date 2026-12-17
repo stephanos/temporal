@@ -12,6 +12,9 @@ One Umpire Python project for the Temporal consumer, so its Models share `lib/`:
   that orders the deadlines (see [Expiry facts](#expiry-facts)).
 - `update.py`: one Workflow Update in one Update Registry lifetime, authored from
   `service/history/workflow/update` (see [The Update Model](#the-update-model)).
+- `update_intent.py`: a variant of `Update` with three intended behaviours the server does not
+  have, refuted on purpose; `../conformance/update` replays each refutation against the package
+  (see [Findings](../conformance/update/README.md#findings)).
 - `activity_history.py`: a log realization that judges a recorded Workflow Event History against
   `Activity` (`umpire judge --log`); see `../python-checks/testdata/history/README.md`.
 - `tests_activity.py`, `tests_protocol.py`: scenarios and a search on each Model's default World,
@@ -497,7 +500,10 @@ follows the code:
 
 ### Scenarios and mutants
 
-`tests_update.py` holds the 21 named paths that `.3` drives; package-only ones are marked.
+`tests_update.py` holds the 21 named paths that [`../conformance/update`](../conformance/update/README.md)
+drives against the package; package-only ones are marked. The state enum is `Phase`, not the
+server's `state`: the generated Go package has a `State` type of its own, and the generator
+refuses a Model enum of that name (`GO:name_collision`).
 `../python-checks/tests/scenarios.rs` runs them in the `regression` group.
 `../python-checks/tests/mutants.rs` seeds seven mutants, each one exact edit of `update.py`. Every
 mutant's graph differs from the healthy one, each refutes a claim or fails a scenario, and both

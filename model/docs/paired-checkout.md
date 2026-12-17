@@ -45,7 +45,16 @@ mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p u
 ```
 
 `make umpire-check-model-slice` runs that command and requires a pass record for each listed
-test. It is the one live Model test here.
+test. It is the one Model test here that needs a cluster.
+
+## Update conformance module
+
+[`model/conformance/update`](../conformance/update/README.md) is a second nested Go module with
+the same replaces, for the Update Model's generated Subject and transition cover. It drives the
+unmodified `service/history/workflow/update` package in process, so it starts no cluster.
+`make umpire-check-update-conformance` generates its two git-ignored Go modules (`gen/update`,
+and `gen/updateintent` with the intent variant's refutations as records), runs the module's tests
+with `GOWORK=off` and requires a pass record for each listed test.
 
 CI support remains separate future work; local passing checks do not establish public CI
 compatibility.

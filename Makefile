@@ -477,6 +477,66 @@ umpire-check-model-slice:
 					printf "Required Model slice test did not pass: %s\n", required[i]; failed = 1 \
 				} exit failed }' "$$temporary"
 
+# Drives the Update Model against the unmodified service/history/workflow/update package in
+# process (model/conformance/update/README.md). Generation runs first, and the intent Model's
+# refutations are written to a fresh records directory under the ignored gen/ that the findings
+# replay, so a run never reads a record of an older Model. Every test listed here must leave a
+# pass record.
+UMPIRE_UPDATE_TESTS = TestGuard TestIdentity TestIntentGuard TestCover \
+	TestWitnessesAreTheScenarios TestWitness \
+	TestWitness/accept_and_respond_commit_in_registration_order \
+	TestWitness/accept_then_abort_accepted_commit_a_failure \
+	TestWitness/a_rolled_back_acceptance_from_admitted_restores_admitted \
+	TestWitness/a_rolled_back_acceptance_from_sent_restores_sent \
+	TestWitness/clearing_a_sent_update_aborts_it_by_server \
+	TestWitness/clearing_an_accepted_update_still_reports_accepted \
+	TestWitness/a_persistence_error_leaves_the_aborted_acceptance_detached_in_sent \
+	TestWitness/admission_to_a_closed_store_aborts_with_an_error \
+	TestWitness/an_acceptance_after_close_aborts_instead \
+	TestWitness/a_response_after_close_aborts_instead \
+	TestWitness/a_valid_rejection_completes_the_update \
+	TestWitness/a_rejection_after_close_still_completes_the_update \
+	TestWitness/a_message_in_the_wrong_state_is_invalid \
+	TestWitness/a_buffered_admission_commits_or_rolls_back \
+	TestWitness/a_duplicate_acceptance_fails_the_task_and_aborts_the_sent_update \
+	TestWitness/a_size_limit_termination_aborts_an_unpersisted_acceptance \
+	TestWitness/a_trailing_response_after_close_queues_three_callbacks \
+	TestWitness/a_continuing_workflow_aborts_a_sent_update_with_workflow_closing \
+	TestWitness/a_completed_workflow_aborts_a_sent_update_with_an_error \
+	TestWitness/a_completed_workflow_fails_an_accepted_update \
+	TestWitness/a_failed_task_aborts_an_unsent_update_by_server \
+	TestControl TestControl/cleared-commit TestControl/reverse-apply TestControl/commit-cancels \
+	TestFindingNoWaiterLeftBehind TestObservationAbortedLeavesRegistry TestObservationRejectionReportedDistinctly
+
+.PHONY: umpire-check-update-conformance
+umpire-check-update-conformance:
+	@printf $(COLOR) "Check the Update Model against the update package..."
+	@set -eu; \
+		temporary=$$(mktemp "$${TMPDIR:-/tmp}/umpire-update-conformance.XXXXXXXXXX"); \
+		trap 'rm -f "$$temporary"' EXIT HUP INT TERM; \
+		status=0; \
+		( temporal=$$(pwd -P) umpire=$$(cd ../umpire && pwd -P) && \
+			module="$$temporal/model/conformance/update" && \
+			records="$$module/gen/records-$$(date +%Y%m%d%H%M%S)" && \
+			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
+				check explore native --record-out "$$records" "$$temporal/model/python/update_intent.py" && \
+			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
+				gen-go --harness "$$temporal/model/python/update.py" \
+				--out "$$module/gen/update" --module temporal.local/umpire/update && \
+			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
+				gen-go --harness "$$temporal/model/python/update_intent.py" \
+				--out "$$module/gen/updateintent" --module temporal.local/umpire/updateintent --package updateintent && \
+			cd "$$module" && \
+			UMPIRE_UPDATE_RECORDS="$$records" GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./... \
+		) > "$$temporary" || status=$$?; \
+		cat "$$temporary"; \
+		if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
+		awk '/"Action":"pass"/ && match($$0, /"Test":"[^"]*"/) { passed[substr($$0, RSTART + 8, RLENGTH - 9)] = 1 } \
+			END { count = split("$(strip $(UMPIRE_UPDATE_TESTS))", required, " "); \
+				for (i = 1; i <= count; i++) if (!passed[required[i]]) { \
+					printf "Required Update conformance test did not pass: %s\n", required[i]; failed = 1 \
+				} exit failed }' "$$temporary"
+
 # Removes named scratch directories under .flow/tmp (UMPIRE_SCRATCH="fn112-3 fn114-1").
 UMPIRE_SCRATCH ?=
 .PHONY: umpire-clean-scratch

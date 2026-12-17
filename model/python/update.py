@@ -29,7 +29,7 @@ from umpire import (
 MAX_EFFECTS = 3
 
 
-class State(Enum):
+class Phase(Enum):
     """The server `state` (state.go:13)."""
 
     CREATED = auto()
@@ -100,7 +100,7 @@ class Effect(Record):
     commit reports to the client."""
 
     call: Call
-    prev: State
+    prev: Phase
     sets: Status
 
 
@@ -125,19 +125,19 @@ class Worker(Client): ...
 class History(System): ...
 
 
-FINAL = frozenset({State.COMPLETED, State.ABORTED})
-UNABORTABLE = frozenset({State.COMPLETED, State.PROVISIONALLY_ABORTED, State.ABORTED})
+FINAL = frozenset({Phase.COMPLETED, Phase.ABORTED})
+UNABORTABLE = frozenset({Phase.COMPLETED, Phase.PROVISIONALLY_ABORTED, Phase.ABORTED})
 PRE_ACCEPTED = frozenset(
-    {State.CREATED, State.PROVISIONALLY_ADMITTED, State.ADMITTED, State.SENT}
+    {Phase.CREATED, Phase.PROVISIONALLY_ADMITTED, Phase.ADMITTED, Phase.SENT}
 )
-ACCEPTABLE = frozenset({State.ADMITTED, State.SENT})  # checkStateSet, :623 and :723
-RESPONDABLE = frozenset({State.PROVISIONALLY_ACCEPTED, State.ACCEPTED})  # :787
+ACCEPTABLE = frozenset({Phase.ADMITTED, Phase.SENT})  # checkStateSet, :623 and :723
+RESPONDABLE = frozenset({Phase.PROVISIONALLY_ACCEPTED, Phase.ACCEPTED})  # :787
 CLEARED = WaitFailed(error=ErrorKind.ABORTED_BY_SERVER)
-UNUSED = Effect(call=Call.ACCEPT, prev=State.CREATED, sets=StageAdmitted())
+UNUSED = Effect(call=Call.ACCEPT, prev=Phase.CREATED, sets=StageAdmitted())
 
 
 class Update(Model):
-    phase: State = State.CREATED
+    phase: Phase = Phase.CREATED
     resident: bool = False  # in the registry's map
     client: Status = StageAdmitted()
     # durable UpdateAccepted events
@@ -152,25 +152,25 @@ class Update(Model):
         Update API calls it (updateworkflow/api.go:167), or over the buffer. Admitting an
         existing Update changes nothing (:325)."""
         assert not self.cleared  # noqa: UMP313
-        assert self.resident or self.phase == State.CREATED  # noqa: UMP313
+        assert self.resident or self.phase == Phase.CREATED  # noqa: UMP313
         self.resident = True
-        if self.phase == State.CREATED and not self.can_add_event:
+        if self.phase == Phase.CREATED and not self.can_add_event:
             self.abort_update(
                 AbortReason.WORKFLOW_COMPLETED, buffered=not immediate
             )  # :339
             emit(AdmitFailed(error=ErrorKind.WORKFLOW_CLOSING))  # :342
-        elif self.phase == State.CREATED and immediate:
-            self.phase = State.ADMITTED  # through ProvisionallyAdmitted, :354 and :359
-        elif self.phase == State.CREATED:
-            self.buffer(Call.ADMIT, State.PROVISIONALLY_ADMITTED, StageAdmitted())
+        elif self.phase == Phase.CREATED and immediate:
+            self.phase = Phase.ADMITTED  # through ProvisionallyAdmitted, :354 and :359
+        elif self.phase == Phase.CREATED:
+            self.buffer(Call.ADMIT, Phase.PROVISIONALLY_ADMITTED, StageAdmitted())
 
     @action(History)
     def send(self):
         """`Registry.Send` (registry.go:349) moves an admitted Update to Sent (:582)."""
         assert not self.cleared
         assert self.resident
-        assert self.phase == State.ADMITTED
-        self.phase = State.SENT
+        assert self.phase == Phase.ADMITTED
+        self.phase = Phase.SENT
 
     @action(Worker)
     def accept(self):
@@ -182,7 +182,7 @@ class Update(Model):
         if not self.can_add_event:
             self.abort_update(AbortReason.WORKFLOW_COMPLETED, buffered=True)  # :537
         else:
-            self.buffer(Call.ACCEPT, State.PROVISIONALLY_ACCEPTED, StageAccepted())
+            self.buffer(Call.ACCEPT, Phase.PROVISIONALLY_ACCEPTED, StageAccepted())
 
     @action(Worker)
     def reject(self):
@@ -193,7 +193,7 @@ class Update(Model):
             raise Rejection.INVALID_ARGUMENT
         self.buffer(
             Call.REJECT,
-            State.PROVISIONALLY_COMPLETED,
+            Phase.PROVISIONALLY_COMPLETED,
             StageCompleted(outcome=OutcomeKind.REJECTION),
         )
 
@@ -209,13 +209,13 @@ class Update(Model):
         elif success:
             self.buffer(
                 Call.RESPOND,
-                State.PROVISIONALLY_COMPLETED,
+                Phase.PROVISIONALLY_COMPLETED,
                 StageCompleted(outcome=OutcomeKind.SUCCESS),
             )
         else:
             self.buffer(
                 Call.RESPOND,
-                State.PROVISIONALLY_COMPLETED,
+                Phase.PROVISIONALLY_COMPLETED,
                 StageCompleted(outcome=OutcomeKind.FAILURE),
             )
 
@@ -232,7 +232,7 @@ class Update(Model):
             reason, before(self).phase, before(self).client
         ), "an abort reports its reason state matrix entry"
         assert (
-            before(self).phase != State.ACCEPTED
+            before(self).phase != Phase.ACCEPTED
             or reason != AbortReason.WORKFLOW_TASK_FAILED
             or self == before(self)
         ), "a task failure spares an accepted update"  # abort_reason.go:97-100
@@ -311,7 +311,7 @@ class Update(Model):
         assert self.can_add_event
         self.can_add_event = False
 
-    def buffer(self, call: Call, provisional: State, sets: Status):
+    def buffer(self, call: Call, provisional: Phase, sets: Status):
         self.effects = self.effects + [Effect(call=call, prev=self.phase, sets=sets)]
         self.phase = provisional
 
@@ -320,7 +320,7 @@ class Update(Model):
         result = self.abort_result(reason)
         if result is not None:
             prev = self.phase
-            self.phase = State.PROVISIONALLY_ABORTED
+            self.phase = Phase.PROVISIONALLY_ABORTED
             if buffered:
                 self.effects = self.effects + [
                     Effect(call=Call.ABORT, prev=prev, sets=result)
@@ -335,7 +335,7 @@ class Update(Model):
         if reason == AbortReason.REGISTRY_CLEARED:
             return CLEARED
         if reason == AbortReason.WORKFLOW_TASK_FAILED:
-            if self.phase == State.SENT:
+            if self.phase == Phase.SENT:
                 return WaitFailed(error=ErrorKind.TASK_FAILED)
             if self.phase in PRE_ACCEPTED:
                 return CLEARED
@@ -351,25 +351,25 @@ class Update(Model):
         emit(Settled(call=e.call))
         match e.call:
             case Call.ADMIT:  # :355
-                if self.phase == State.PROVISIONALLY_ADMITTED:
-                    self.phase = State.ADMITTED
+                if self.phase == Phase.PROVISIONALLY_ADMITTED:
+                    self.phase = Phase.ADMITTED
             case Call.ACCEPT:  # :666
                 # The event the acceptance wrote (:649) is durable now.
                 self.accepted_events += 1
                 if (
-                    self.phase == State.PROVISIONALLY_COMPLETED
-                    or self.phase == State.PROVISIONALLY_ABORTED
+                    self.phase == Phase.PROVISIONALLY_COMPLETED
+                    or self.phase == Phase.PROVISIONALLY_ABORTED
                 ):
                     self.phase = (
-                        State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
+                        Phase.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
                     )  # :682, :696
-                elif self.phase == State.PROVISIONALLY_ACCEPTED:
-                    self.phase = State.ACCEPTED
+                elif self.phase == Phase.PROVISIONALLY_ACCEPTED:
+                    self.phase = Phase.ACCEPTED
                     self.client = e.sets
             case Call.REJECT | Call.RESPOND:  # :755, :798
-                if self.phase == State.PROVISIONALLY_COMPLETED or (
+                if self.phase == Phase.PROVISIONALLY_COMPLETED or (
                     e.call == Call.RESPOND
-                    and self.phase == State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
+                    and self.phase == Phase.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
                 ):
                     self.complete(e.sets)
             case Call.ABORT:  # :277
@@ -377,41 +377,41 @@ class Update(Model):
 
     def settle_abort(self, result: Status):
         if (
-            self.phase == State.PROVISIONALLY_ABORTED
-            or self.phase == State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
+            self.phase == Phase.PROVISIONALLY_ABORTED
+            or self.phase == Phase.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
         ):
             # An accepted Update whose outcome future holds registryClearedErr still
             # reports ACCEPTED (:198-219); after acceptance in this commit, :297 sets it so.
             accepted = (
                 self.client == StageAccepted()
-                or self.phase == State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
+                or self.phase == Phase.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
             )
-            self.phase = State.ABORTED
+            self.phase = Phase.ABORTED
             self.client = self.client if accepted and result == CLEARED else result
 
     def complete(self, result: Status):
         """A completion; `onComplete` removes the Update from the registry (registry.go:394)."""
-        self.phase = State.COMPLETED
+        self.phase = Phase.COMPLETED
         self.client = result
         self.resident = False
 
     def restore(self, e: Effect):
         """The rollback callback of `e`, under its Go guard."""
         emit(RolledBack(call=e.call))
-        guard = State.PROVISIONALLY_ACCEPTED  # :704
+        guard = Phase.PROVISIONALLY_ACCEPTED  # :704
         if e.call == Call.ADMIT:
-            guard = State.PROVISIONALLY_ADMITTED  # :364
+            guard = Phase.PROVISIONALLY_ADMITTED  # :364
         elif e.call == Call.REJECT or e.call == Call.RESPOND:
-            guard = State.PROVISIONALLY_COMPLETED  # :771, :824
+            guard = Phase.PROVISIONALLY_COMPLETED  # :771, :824
         elif e.call == Call.ABORT:
-            guard = State.PROVISIONALLY_ABORTED  # :309
+            guard = Phase.PROVISIONALLY_ABORTED  # :309
         if self.phase == guard:
             self.phase = e.prev
 
     @invariant
     def commit_local_state_stays_inside_a_commit(self):
         # :682 and :696 assign it without `setState`; the next callback of the replay leaves it.
-        assert self.phase != State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
+        assert self.phase != Phase.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
 
     @invariant
     def settled_is_final(self):
@@ -434,18 +434,18 @@ class Update(Model):
         )
 
 
-def reported(reason: AbortReason, prior: State, client: Status) -> Status:
+def reported(reason: AbortReason, prior: Phase, client: Status) -> Status:
     """What the client reads after an immediate abort from `prior`, row by row of
     `reasonStateMatrix` (abort_reason.go:38-103) and `WaitLifecycleStage`'s fall-through on
     registryClearedErr (:189, :230). A row with neither failure nor error leaves `client`."""
     match prior:
-        case State.CREATED | State.PROVISIONALLY_ADMITTED | State.ADMITTED:
+        case Phase.CREATED | Phase.PROVISIONALLY_ADMITTED | Phase.ADMITTED:
             if reason == AbortReason.WORKFLOW_COMPLETED:
                 return WaitFailed(error=ErrorKind.WORKFLOW_CLOSING)
             if reason == AbortReason.WORKFLOW_CONTINUING:
                 return WaitFailed(error=ErrorKind.WORKFLOW_CONTINUING)
             return WaitFailed(error=ErrorKind.ABORTED_BY_SERVER)
-        case State.SENT:
+        case Phase.SENT:
             if reason == AbortReason.WORKFLOW_COMPLETED:
                 return WaitFailed(error=ErrorKind.WORKFLOW_CLOSING)
             if reason == AbortReason.WORKFLOW_CONTINUING:
@@ -454,10 +454,10 @@ def reported(reason: AbortReason, prior: State, client: Status) -> Status:
                 return WaitFailed(error=ErrorKind.TASK_FAILED)
             return WaitFailed(error=ErrorKind.ABORTED_BY_SERVER)
         case (
-            State.PROVISIONALLY_ACCEPTED
-            | State.ACCEPTED
-            | State.PROVISIONALLY_COMPLETED
-            | State.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
+            Phase.PROVISIONALLY_ACCEPTED
+            | Phase.ACCEPTED
+            | Phase.PROVISIONALLY_COMPLETED
+            | Phase.PROVISIONALLY_COMPLETED_AFTER_ACCEPTED
         ):
             if reason == AbortReason.WORKFLOW_TASK_FAILED:
                 return client

@@ -37,3 +37,6 @@ heartbeat_timeout = "none"
 # unjudged; its reached-state claims all hold. This accepts only that; any refuted claim still fails.
 [tool.umpire.expect]
 "update.py" = ["induction unjudged"]
+# `update_intent.py` states three intended behaviours the server does not have, and refutes each on
+# purpose; conformance/update replays the records against the package.
+"update_intent.py" = ["no_waiter_left_behind", "aborted_leaves_registry", "rejection_reported_distinctly", "induction unjudged"]

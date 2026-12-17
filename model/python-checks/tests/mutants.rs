@@ -11,7 +11,8 @@
 //!
 //! The Update Model's seven seeded mutants (fn-332.2) are each one exact edit of `update.py`. Each
 //! one's graph differs from the healthy one, and each refutes a named claim or fails a named
-//! scenario of `tests_update.py`; both are pinned.
+//! scenario of `tests_update.py`; both are pinned. The Update intent variant (fn-332.3) states three
+//! behaviours that the server does not have, and its three refutations are pinned the same way.
 
 mod common;
 
@@ -401,7 +402,7 @@ fn update_mutants(healthy: &str) -> Vec<(&'static str, String)> {
             "def abort_result(",
             "def settle(",
             "        if self.phase in UNABORTABLE:\n",
-            "        if reason == AbortReason.REGISTRY_CLEARED and self.phase == State.PROVISIONALLY_ABORTED:\n            return CLEARED\n        if self.phase in UNABORTABLE:\n",
+            "        if reason == AbortReason.REGISTRY_CLEARED and self.phase == Phase.PROVISIONALLY_ABORTED:\n            return CLEARED\n        if self.phase in UNABORTABLE:\n",
         ),
         (
             "swapped-close-errors",
@@ -524,4 +525,18 @@ fn every_update_mutant_differs_and_is_caught() {
         expected.push((pinned, laws, 0, scenarios));
     }
     assert_eq!(actual, expected);
+}
+
+/// `update_intent.py` states three behaviours that the server's Update API does not have, so its
+/// checker refutes exactly those claims and no healthy one (fn-332.3). `conformance/update` replays
+/// each refutation against the package.
+#[test]
+fn the_update_intent_variant_refutes_exactly_its_three_claims() {
+    let (_, mut refuted, failures) = explored("update_intent", &source("update_intent"), None);
+    assert_eq!(failures, 0);
+    refuted.sort();
+    assert_eq!(
+        refuted,
+        ["aborted_leaves_registry", "no_waiter_left_behind", "rejection_reported_distinctly"]
+    );
 }
