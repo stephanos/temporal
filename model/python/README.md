@@ -12,6 +12,8 @@ One Umpire Python project for the Temporal consumer, so its Models share `lib/`:
   that orders the deadlines (see [Expiry facts](#expiry-facts)).
 - `update.py`: one Workflow Update in one Update Registry lifetime, authored from
   `service/history/workflow/update` (see [The Update Model](#the-update-model)).
+- `activity_history.py`: a log realization that judges a recorded Workflow Event History against
+  `Activity` (`umpire judge --log`); see `../python-checks/testdata/history/README.md`.
 - `tests_activity.py`, `tests_protocol.py`: scenarios and a search on each Model's default World,
   and groups that need their own World. `tests_update.py`: the Update's named server paths.
 
