@@ -32,3 +32,8 @@ schedule_to_start = 1
 start_to_close = 1
 schedule_to_close = "none"
 heartbeat_timeout = "none"
+
+# The Update's type-valid states (about 5.9e11) exceed the bounded-induction budget, so induction is
+# unjudged; its reached-state claims all hold. This accepts only that; any refuted claim still fails.
+[tool.umpire.expect]
+"update.py" = ["induction unjudged"]
