@@ -91,8 +91,8 @@ pub fn flatten(text: &str) -> Result<Flattened, Refusal> {
 
     let mut groups: BTreeMap<u64, Group> = BTreeMap::new();
     let mut scheduled: BTreeMap<u64, Scheduled> = BTreeMap::new();
-    // Started event id to its attempt.
-    let mut started: BTreeMap<u64, u64> = BTreeMap::new();
+    // Started event id to the Scheduled event it belongs to and its attempt.
+    let mut started: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
     let (mut ignored, mut last) = (0, 0);
 
     for (index, event) in events.iter().enumerate() {
@@ -118,6 +118,17 @@ pub fn flatten(text: &str) -> Result<Flattened, Refusal> {
         let (name, key, attempt, extra, world) = match kind {
             "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED" => {
                 let attributes = attributes(event, "activityTaskScheduledEventAttributes", id)?;
+                // A global deadline can end a retryable failure; the others are not judged.
+                let bound = attributes.get("scheduleToCloseTimeout").and_then(Value::as_str);
+                if bound.is_some_and(|bound| bound != "0s") {
+                    return refuse(
+                        id,
+                        format!(
+                            "`scheduleToCloseTimeout` {} is out of scope: time is not judged",
+                            bound.unwrap_or_default()
+                        ),
+                    );
+                }
                 let policy = attributes.get("retryPolicy");
                 let maximum_attempts =
                     integer(policy.and_then(|p| p.get("maximumAttempts"))).unwrap_or(0);
@@ -153,7 +164,7 @@ pub fn flatten(text: &str) -> Result<Flattened, Refusal> {
                 if attempt != 1 {
                     return refuse(id, "Started has no `attempt`");
                 }
-                started.insert(id, attempt);
+                started.insert(id, (key, attempt));
                 ("started", key, attempt, Map::new(), scheduled[&key].maximum_attempts)
             }
             "EVENT_TYPE_ACTIVITY_TASK_COMPLETED" | "EVENT_TYPE_ACTIVITY_TASK_FAILED" => {
@@ -166,9 +177,25 @@ pub fn flatten(text: &str) -> Result<Flattened, Refusal> {
                 let attributes = attributes(event, field, id)?;
                 let key = reference(attributes, "scheduledEventId", id, &scheduled)?;
                 let start = reference(attributes, "startedEventId", id, &started)?;
-                let attempt = started[&start];
+                let (owner, attempt) = started[&start];
+                if owner != key {
+                    return refuse(
+                        id,
+                        format!(
+                            "`startedEventId` {start} belongs to the activity scheduled at \
+                             {owner}, not {key}"
+                        ),
+                    );
+                }
                 let mut extra = Map::new();
                 if !completed {
+                    if attributes
+                        .get("failure")
+                        .and_then(|failure| failure.get("applicationFailureInfo"))
+                        .is_none_or(|info| !info.is_object())
+                    {
+                        return refuse(id, "Failed has no `failure.applicationFailureInfo`");
+                    }
                     extra.insert(
                         "retryable".to_owned(),
                         json!(retryable(attributes, &scheduled[&key])),

@@ -3,7 +3,7 @@
 //!
 //! The fixture `testdata/history/two-activities.json` holds two activities under
 //! `MaximumAttempts: 2`: A (event 5) completes and B (event 11) fails non-retryably, both at
-//! attempt 1. The seeds are exact edits of its text, each of which must occur once.
+//! attempt 1. The seeds edit its parsed JSON, and an edit of a member that is not there fails.
 
 mod common;
 
@@ -11,9 +11,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use temporal_python_checks::history::{Flattened, Group, flatten};
+use serde_json::{Value, json};
+use temporal_python_checks::history::{Flattened, Group, Refusal, flatten};
 
-const B_SCHEDULED: u64 = 11;
 const B_FAILED: u64 = 13;
 
 fn fixture() -> String {
@@ -91,115 +91,229 @@ fn healthy_history_is_accepted() {
     assert!(report.contains("runs=2 findings=0"), "{report}");
 }
 
-/// The fixture with `original`, which must occur once, replaced.
-fn seeded(original: &str, replacement: &str) -> String {
-    common::mutant(&fixture(), original, replacement)
+const SCHEDULED: &str = "/activityTaskScheduledEventAttributes";
+
+/// The fixture with `edit` applied to its parsed JSON, as text.
+fn edited(edit: impl FnOnce(&mut Value)) -> String {
+    let mut history: Value =
+        serde_json::from_str(&fixture()).unwrap_or_else(|error| panic!("fixture: {error}"));
+    edit(&mut history);
+    history.to_string()
+}
+
+/// The event `id` of `history`.
+fn event(history: &mut Value, id: u64) -> &mut Value {
+    let wanted = json!(id.to_string());
+    history["events"]
+        .as_array_mut()
+        .and_then(|events| events.iter_mut().find(|event| event["eventId"] == wanted))
+        .unwrap_or_else(|| panic!("no event {id}"))
+}
+
+/// Sets the member of `event` at the JSON pointer `at`, which must exist.
+fn set(event: &mut Value, at: &str, value: Value) {
+    *event.pointer_mut(at).unwrap_or_else(|| panic!("no member {at}")) = value;
+}
+
+/// Removes the member `name` of the object at `at`, which must be there.
+fn remove(event: &mut Value, at: &str, name: &str) {
+    let object = event.pointer_mut(at).and_then(Value::as_object_mut);
+    let removed = object.and_then(|object| object.remove(name));
+    assert!(removed.is_some(), "no member {name} at {at:?}");
+}
+
+fn flat(text: &str) -> Flattened {
+    flatten(text).unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+fn refusal(text: &str) -> Refusal {
+    flatten(text).err().unwrap_or_else(|| panic!("not refused"))
 }
 
 #[test]
 fn a_retryable_failure_that_closes_is_unexplained() {
     // With attempt 1 below the maximum of 2, a retryable failure retries, so a server that
     // closes the activity skipped the retry.
-    let text = seeded("\"nonRetryable\": true", "\"nonRetryable\": false");
-    let group = only_group(flatten(&text).unwrap_or_else(|refusal| panic!("{refusal}")));
-    let (status, report, findings) = judge("retryable", &group);
+    let text = edited(|history| {
+        let failed = event(history, B_FAILED);
+        set(
+            failed,
+            "/activityTaskFailedEventAttributes/failure/applicationFailureInfo/nonRetryable",
+            json!(false),
+        );
+    });
+    let (status, report, findings) = judge("retryable", &only_group(flat(&text)));
     assert_eq!(status, 1, "{report}");
     assert_eq!(findings, [("ActivityHistory.failed".to_owned(), B_FAILED)], "{report}");
     assert!(report.contains("finding=unexplained"), "{report}");
 }
 
 #[test]
+fn a_listed_error_type_is_not_retryable() {
+    // The failure type in the policy's `nonRetryableErrorTypes` ends the activity even when the
+    // failure itself is not marked.
+    let text = edited(|history| {
+        let scheduled = event(history, 11);
+        let policy = scheduled.pointer_mut("/activityTaskScheduledEventAttributes/retryPolicy");
+        let policy = policy.and_then(Value::as_object_mut).unwrap_or_else(|| panic!("no policy"));
+        policy.insert("nonRetryableErrorTypes".to_owned(), json!(["BFailure"]));
+        let failed = event(history, B_FAILED);
+        set(
+            failed,
+            "/activityTaskFailedEventAttributes/failure/applicationFailureInfo/nonRetryable",
+            json!(false),
+        );
+    });
+    let (status, report, findings) = judge("listed", &only_group(flat(&text)));
+    assert_eq!((status, findings.len()), (0, 0), "{report}");
+}
+
+#[test]
 fn a_close_after_a_close_is_unexplained() {
     // B's Failed event becomes a second Completed event of A, which has completed already.
-    // Retargeting A's own Completed event at B would name a Scheduled event that comes later,
-    // which the flattener refuses as dangling before the Model sees it.
-    let mut text = fixture();
-    for (original, replacement) in [
-        ("EVENT_TYPE_ACTIVITY_TASK_FAILED", "EVENT_TYPE_ACTIVITY_TASK_COMPLETED"),
-        ("activityTaskFailedEventAttributes", "activityTaskCompletedEventAttributes"),
-        (
-            "\"scheduledEventId\": \"11\",\n        \"startedEventId\": \"12\"",
-            "\"scheduledEventId\": \"5\",\n        \"startedEventId\": \"6\"",
-        ),
-    ] {
-        text = common::mutant(&text, original, replacement);
-    }
-    let group = only_group(flatten(&text).unwrap_or_else(|refusal| panic!("{refusal}")));
-    let (status, report, findings) = judge("close-after-close", &group);
+    let text = edited(|history| {
+        let failed = event(history, B_FAILED);
+        set(failed, "/eventType", json!("EVENT_TYPE_ACTIVITY_TASK_COMPLETED"));
+        let attributes =
+            failed.as_object_mut().and_then(|e| e.remove("activityTaskFailedEventAttributes"));
+        let mut attributes = attributes.unwrap_or_else(|| panic!("no Failed attributes"));
+        attributes["scheduledEventId"] = json!("5");
+        attributes["startedEventId"] = json!("6");
+        failed["activityTaskCompletedEventAttributes"] = attributes;
+    });
+    let (status, report, findings) = judge("close-after-close", &only_group(flat(&text)));
     assert_eq!(status, 1, "{report}");
     assert_eq!(findings, [("ActivityHistory.completed".to_owned(), B_FAILED)], "{report}");
     assert!(report.contains("finding=unexplained"), "{report}");
 }
 
 #[test]
+fn activities_with_different_policies_are_judged_in_their_own_worlds() {
+    let text = edited(|history| {
+        set(event(history, 11), &format!("{SCHEDULED}/retryPolicy/maximumAttempts"), json!(3));
+    });
+    let flattened = flat(&text);
+    let worlds: Vec<(u64, usize)> =
+        flattened.groups.iter().map(|group| (group.maximum_attempts, group.lines.len())).collect();
+    assert_eq!(worlds, [(2, 3), (3, 3)]);
+    for group in &flattened.groups {
+        let (status, report, _) = judge("worlds", group);
+        assert_eq!(status, 0, "{report}");
+        assert!(report.contains("runs=1 findings=0"), "{report}");
+    }
+}
+
+#[test]
 fn the_flattener_refuses_what_the_model_cannot_judge() {
-    let event_id = |id: u64| format!("\"eventId\": \"{id}\"");
-    let cases = [
-        (
-            "an eventId that does not increase",
-            event_id(7),
-            event_id(5),
-            5,
-            "does not increase past 6",
-        ),
+    let cases: [(&str, Option<u64>, &str, fn(&mut Value)); 17] = [
+        ("a non-increasing eventId", Some(5), "does not increase past 6", |h| {
+            set(event(h, 7), "/eventId", json!("5"));
+        }),
         (
             "an undeclared eventType",
-            "EVENT_TYPE_ACTIVITY_TASK_COMPLETED".to_owned(),
-            "EVENT_TYPE_TIMER_STARTED".to_owned(),
-            7,
+            Some(7),
             "undeclared eventType EVENT_TYPE_TIMER_STARTED",
+            |h| {
+                set(event(h, 7), "/eventType", json!("EVENT_TYPE_TIMER_STARTED"));
+            },
         ),
-        (
-            "an out-of-scope timeout",
-            "EVENT_TYPE_ACTIVITY_TASK_FAILED".to_owned(),
-            "EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT".to_owned(),
-            13,
-            "ACTIVITY_TASK_TIMED_OUT is out of scope",
-        ),
+        ("the short eventType form", Some(7), "undeclared eventType ActivityTaskCompleted", |h| {
+            set(event(h, 7), "/eventType", json!("ActivityTaskCompleted"));
+        }),
+        ("a timeout", Some(13), "ACTIVITY_TASK_TIMED_OUT is out of scope", |h| {
+            set(event(h, 13), "/eventType", json!("EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT"));
+        }),
+        ("a cancel request", Some(13), "ACTIVITY_TASK_CANCEL_REQUESTED is out of scope", |h| {
+            set(event(h, 13), "/eventType", json!("EVENT_TYPE_ACTIVITY_TASK_CANCEL_REQUESTED"));
+        }),
+        ("a cancellation", Some(13), "ACTIVITY_TASK_CANCELED is out of scope", |h| {
+            set(event(h, 13), "/eventType", json!("EVENT_TYPE_ACTIVITY_TASK_CANCELED"));
+        }),
         (
             "a dangling scheduledEventId",
-            format!("\"scheduledEventId\": \"{B_SCHEDULED}\",\n        \"startedEventId\": \"12\""),
-            "\"scheduledEventId\": \"9\",\n        \"startedEventId\": \"12\"".to_owned(),
-            13,
+            Some(13),
             "`scheduledEventId` 9 names no earlier event",
+            |h| {
+                set(
+                    event(h, 13),
+                    "/activityTaskFailedEventAttributes/scheduledEventId",
+                    json!("9"),
+                );
+            },
         ),
         (
             "a dangling startedEventId",
-            "\"startedEventId\": \"12\"".to_owned(),
-            "\"startedEventId\": \"99\"".to_owned(),
-            13,
+            Some(13),
             "`startedEventId` 99 names no earlier event",
+            |h| {
+                set(event(h, 13), "/activityTaskFailedEventAttributes/startedEventId", json!("99"));
+            },
         ),
         (
-            "a compacted retry",
-            "\"attempt\": 1,\n        \"workerVersion\": {\n          \"buildId\"".to_owned(),
-            "\"attempt\": 2,\n        \"workerVersion\": {\n          \"buildId\"".to_owned(),
-            6,
-            "Started `attempt` 2",
+            "another activity's Started event",
+            Some(13),
+            "`startedEventId` 6 belongs to the activity scheduled at 5, not 11",
+            |h| {
+                set(event(h, 13), "/activityTaskFailedEventAttributes/startedEventId", json!("6"));
+            },
+        ),
+        ("a compacted retry", Some(6), "Started `attempt` 2", |h| {
+            set(event(h, 6), "/activityTaskStartedEventAttributes/attempt", json!(2));
+        }),
+        ("an unbounded retry policy", Some(5), "outside 1..=3", |h| {
+            set(event(h, 5), &format!("{SCHEDULED}/retryPolicy/maximumAttempts"), json!(0));
+        }),
+        (
+            "a schedule-to-close bound",
+            Some(5),
+            "`scheduleToCloseTimeout` 30s is out of scope",
+            |h| {
+                set(event(h, 5), &format!("{SCHEDULED}/scheduleToCloseTimeout"), json!("30s"));
+            },
         ),
         (
-            "an unbounded retry policy",
-            "\"maximumAttempts\": 2".to_owned(),
-            "\"maximumAttempts\": 0".to_owned(),
-            5,
-            "outside 1..=3",
+            "a Failed without application failure info",
+            Some(13),
+            "no `failure.applicationFailureInfo`",
+            |h| {
+                remove(
+                    event(h, 13),
+                    "/activityTaskFailedEventAttributes/failure",
+                    "applicationFailureInfo",
+                );
+            },
         ),
+        ("a missing eventId", None, "event 7 has no integer `eventId`", |h| {
+            remove(event(h, 7), "", "eventId");
+        }),
+        ("a missing eventType", Some(7), "no `eventType`", |h| {
+            remove(event(h, 7), "", "eventType");
+        }),
+        ("missing attributes", Some(7), "no `activityTaskCompletedEventAttributes`", |h| {
+            remove(event(h, 7), "", "activityTaskCompletedEventAttributes");
+        }),
+        ("no events array", None, "no `events` array", |h| {
+            *h = json!({});
+        }),
     ];
-    for (name, original, replacement, event_id, reason) in cases {
-        // A case's text may occur in several events; the first occurrence is the one it names.
-        let source = fixture();
-        let at =
-            source.find(&original).unwrap_or_else(|| panic!("{name}: {original:?} does not occur"));
-        let text = format!("{}{}{}", &source[..at], replacement, &source[at + original.len()..]);
-        let refusal = flatten(&text).err().unwrap_or_else(|| panic!("{name}: not refused"));
-        assert_eq!(refusal.event_id, Some(event_id), "{name}: {refusal}");
+    for (name, event_id, reason, edit) in cases {
+        let refusal = refusal(&edited(edit));
+        assert_eq!(refusal.event_id, event_id, "{name}: {refusal}");
         assert!(refusal.to_string().contains(reason), "{name}: {refusal}");
     }
     assert!(flatten("{").is_err_and(|refusal| refusal.event_id.is_none()));
 }
 
 #[test]
-fn a_seed_whose_text_is_missing_fails() {
-    let result = std::panic::catch_unwind(|| seeded("no such text", "x"));
-    assert!(result.is_err(), "a missing anchor must fail the test");
+fn a_seed_that_edits_a_missing_member_fails() {
+    let result = std::panic::catch_unwind(|| {
+        edited(|history| set(event(history, 7), "/no/such/member", json!(1)))
+    });
+    assert!(result.is_err(), "an edit of a missing member must fail the test");
+    let result = std::panic::catch_unwind(|| {
+        edited(|history| {
+            event(history, 99);
+        })
+    });
+    assert!(result.is_err(), "an edit of a missing event must fail the test");
 }

@@ -22,8 +22,13 @@ To record again, from this directory (the module has its own `go.mod`; the gate 
 
 ```sh
 temporal server start-dev --headless --port 17233
-cd capture && go run . --address 127.0.0.1:17233 --out ../two-activities.json
+cd capture && GOWORK=off go run . --address 127.0.0.1:17233 --out ../two-activities.json
 ```
+
+`GOWORK=off` is needed because a parent `go.work` (the workspace root's, or a lane's) does not
+list this module, and Go then refuses to build it. The capture SDK, v1.49.0, is newer than the
+`go.temporal.io/sdk` v1.48.0 the repository pins, because that was the version available offline
+when recording; the events judged here are written by the server, not by the SDK.
 
 Timestamps, run ids and request ids change with a recording, so a new recording needs the event
 ids in `tests/history.rs` checked. The gate judges only the committed bytes. It was not recorded
@@ -66,6 +71,13 @@ above 1, and `ACTIVITY_TASK_TIMED_OUT`, `ACTIVITY_TASK_CANCEL_REQUESTED` and
 `ACTIVITY_TASK_CANCELED`. It reads the protojson dialect (`EVENT_TYPE_*`, int64 as strings or
 numbers), not the short names older tools wrote.
 
+Also refused: a Scheduled event with a nonzero `scheduleToCloseTimeout`, since a global deadline
+can end a retryable failure, a Failed event whose `failure` has no `applicationFailureInfo`
+(a server or other failure kind), and a close event whose `startedEventId` belongs to another
+activity than its `scheduledEventId`. `startToCloseTimeout` and `heartbeatTimeout` are not judged:
+the fixture's 60s StartToClose is accepted and ignored, as the Model's World binds every timeout
+`none`.
+
 Not covered: retries, cancellation, timeouts and ticks, Workflow Tasks, Updates, Nexus and Timers,
 continued-as-new chains, binary History input. These are later fn-333 work. The Model was written
 from standalone activities; a workflow activity differs in that its Started event is written at
@@ -79,5 +91,6 @@ close with the final attempt.
 | `a_retryable_failure_that_closes_is_unexplained` | B's `nonRetryable` true to false | `unexplained` at `ActivityHistory.failed` on event 13: a retryable failure at attempt 1 of 2 retries, so a close skipped the retry |
 | `a_close_after_a_close_is_unexplained` | B's Failed becomes a second Completed of A | `unexplained` at `ActivityHistory.completed` on event 13: A is already closed |
 
-Each seed is an exact text edit that must occur once, so a fixture change that removes the text
-fails the test.
+Each seed edits the parsed JSON of the fixture and fails the test if the member or event it edits
+is missing. Further tests cover a failure type listed in `nonRetryableErrorTypes` (accepted), two
+Worlds in one History, and the flattener's refusals.
