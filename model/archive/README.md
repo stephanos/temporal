@@ -13,6 +13,8 @@ Paths under `wasm-live/` mirror the original repository paths.
 | --- | --- |
 | `model/Cargo.toml`, `Cargo.lock`, `.cargo/`, `.config/`, toolchain and lint settings | the Model's Cargo workspace |
 | `model/{api,annotate,realization,guest,testing,dev,scripts,proto}` | its crates, the Wasm guest, the xtask gate and the Temporal protobuf annotations |
+| `model/{feature,shared,foundation}` | Rust Model sources used as specification input for the Python port |
+| `model/{README,DESIGN,GUEST_BUILDS}.md` | Rust-era Model design and build documentation |
 | `model/hosts/go/` | probes, `activityrelations`, `reference/worker`, generated Temporal protobuf bindings and their tests |
 | `tools/umpire/` | the `cmd/umpire` Runner command and `temporaldriver` |
 | `tests/` | the tagged Testpilot Model, canary and novelty tests |
@@ -22,10 +24,3 @@ Paths under `wasm-live/` mirror the original repository paths.
 | `build-wiring/` | the removed Makefile targets and mise gate tasks, with their comments |
 
 `go.mod` here only keeps the archived Go files out of the server module's `./...`.
-
-## What stayed in place
-
-- `model/feature/`, `model/shared/` and `model/foundation/`: the Rust Model sources, read as
-  specification input by the fn-283 port. Without the Cargo workspace they do not compile. Their Rust
-  module root is `wasm-live/model/realization/src/lib.rs`, whose `#[path]` links resolve under
-  `wasm-live/model/`, so they no longer reach these directories.

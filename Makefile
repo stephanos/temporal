@@ -463,7 +463,7 @@ umpire-check-model-slice:
 		status=0; \
 		( temporal=$$(pwd -P) umpire=$$(cd ../umpire && pwd -P) && \
 			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
-				gen-go "$$temporal/model/python/activity.py" \
+				gen-go "$$temporal/model/activity.py" \
 				--out "$$temporal/model/conformance/activity/gen/activity" \
 				--module temporal.local/umpire/activity && \
 			cd "$$temporal/model/conformance/activity" && \
@@ -523,12 +523,12 @@ umpire-check-update-conformance:
 			mkdir -p "$$module/gen" && \
 			records=$$(mktemp -d "$$module/gen/records.XXXXXX")/records && \
 			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
-				check explore native --record-out "$$records" "$$temporal/model/python/update_intent.py" && \
+				check explore native --record-out "$$records" "$$temporal/model/update_intent.py" && \
 			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
-				gen-go --harness "$$temporal/model/python/update.py" \
+				gen-go --harness "$$temporal/model/update.py" \
 				--out "$$module/gen/update" --module temporal.local/umpire/update && \
 			mise -C "$$umpire" exec -- cargo run -q --manifest-path "$$umpire/Cargo.toml" -p umpire-cli -- \
-				gen-go --harness "$$temporal/model/python/update_intent.py" \
+				gen-go --harness "$$temporal/model/update_intent.py" \
 				--out "$$module/gen/updateintent" --module temporal.local/umpire/updateintent --package updateintent && \
 			cd "$$module" && \
 			UMPIRE_UPDATE_RECORDS="$$records" GOWORK=off go test -json -tags test_dep -ldflags=-w -count=1 ./... \
@@ -1002,7 +1002,7 @@ ensure-no-changes:
 	@git status --porcelain
 	@test -z "`git status --porcelain`" || (printf $(COLOR) "========================================================================"; printf $(RED) "Above files are not regenerated properly. Regenerate them and try again."; git diff HEAD ; exit 1)
 
-# The Python Models in model/python: interpreter counts and verdicts on their selected Worlds,
+# The Python Models in model/: interpreter counts and verdicts on their selected Worlds,
 # and with model-python-validate TLC's agreement. The checks build against the sibling
 # framework's crates, so they run with its toolchain pin.
 .PHONY: model-python-check model-python-validate

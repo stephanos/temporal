@@ -1,5 +1,5 @@
 //! Seeded source mutants of the protocol Model (fn-283.6, fn-332.1): the twenty protocol
-//! source-only mutants of `../shared/protocol/activity/mutants.rs`, each one exact edit of
+//! source-only mutants of `archive/wasm-live/model/shared/protocol/activity/mutants.rs`, each one exact edit of
 //! `protocol.py` ([`common::mutant_in`]) that touches no claim line ([`claim_lines`]). A
 //! twenty-first, in `stdlib/deadlines.py`, swaps `StartToClose` and `Heartbeat` in `expiring`; the
 //! `deadlines` scenarios catch it.

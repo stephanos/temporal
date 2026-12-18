@@ -7,7 +7,7 @@ lines of the `src/` ranges cited, counted with `sed -n 'a,bp' | wc -l`.
 **Status, 2026-10-22.** Option A landed in .2–.4, with .8's guest identity fix. The core crates
 went from 8,190 to 8,297 lines (+107), missing the −850 to −1,600 estimate below. The owner
 confirmed that .5 and .6 (Option B) stay deferred. The boundary as built, the measurements and
-the reasons for the miss are in [DESIGN.md](../DESIGN.md#front-end-and-back-ends-fn-238).
+the reasons for the miss are in [DESIGN.md](../archive/wasm-live/model/DESIGN.md#front-end-and-back-ends-fn-238).
 
 ## Decision
 

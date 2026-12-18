@@ -38,7 +38,7 @@ fixture uses are written by the history service either way.
 ## Field map
 
 `src/history.rs` writes one JSON object per activity event, in `eventId` order, and
-`python/activity_history.py` reads it.
+`model/activity_history.py` reads it.
 
 | History `eventType` | `event` | Model action | `state` it asserts |
 | --- | --- | --- | --- |

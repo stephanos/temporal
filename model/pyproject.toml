@@ -1,5 +1,5 @@
-# The Temporal consumer's Python Model project: `umpire check explore native model/python` runs it
-# in place with the World defaults below, and `umpire test model/python` runs its tests on the same
+# The Temporal consumer's Python Model project: `umpire check explore native model` runs it
+# in place with the World defaults below, and `umpire test model` runs its tests on the same
 # Worlds. The Update Model has no World: its store starts open and `close_workflow` closes it.
 # `extra-paths` names the stubs-only `umpire` package of the sibling framework checkout.
 [project]
@@ -15,7 +15,7 @@ extend-select = ["RET505", "RET506"]
 
 [tool.ty.environment]
 python-version = "3.15"
-extra-paths = ["../../../umpire/authoring"]
+extra-paths = ["../../umpire/authoring"]
 
 # Three attempts, one-tick ScheduleToStart and StartToClose, no global or heartbeat deadline.
 [tool.umpire.world.Activity]

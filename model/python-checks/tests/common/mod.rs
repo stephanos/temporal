@@ -213,7 +213,7 @@ pub fn failing_in(edits: &[(&str, &str)], selected: impl Fn(&str) -> bool) -> Ve
 }
 
 pub fn project_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../python")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
 pub fn framework_root() -> PathBuf {

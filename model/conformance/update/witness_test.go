@@ -344,7 +344,7 @@ var scenarioAction = regexp.MustCompile(
 // Model's entries are but for their actor: `abort(reason=WORKFLOW_COMPLETED)`.
 func scenarioTraces(t testing.TB) map[string][]string {
 	t.Helper()
-	source, err := os.ReadFile("../../python/tests_update.py")
+	source, err := os.ReadFile("../../tests_update.py")
 	require.NoError(t, err)
 	traces := map[string][]string{}
 	header := regexp.MustCompile(`(?m)^@scenario\(.*\)\ndef (\w+)\(u: Update\):\n((?:(?:[ \t].*)?\n)*)`)

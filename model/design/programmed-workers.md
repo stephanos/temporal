@@ -2,7 +2,7 @@
 
 Design of record for programmed workers (fn-243), checked against shipped source
 `fad276dfc399766a28b51d4262829f90be6e73b6` on 2026-10-24. The
-[Runner and Run architecture](../DESIGN.md#runner-and-run) states R40 using this design.
+[Runner and Run architecture](../archive/wasm-live/model/DESIGN.md#runner-and-run) states R40 using this design.
 The original decisions below were proposed 2026-10-23 after the owner deferred the fn-228.5
 Shim, then accepted individually on 2026-10-24. This design supersedes that Shim and
 Temporal's live Answer callback; generic Answer remains available to other systems.

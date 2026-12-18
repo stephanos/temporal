@@ -1,5 +1,5 @@
 //! A recorded Workflow Event History judged against the unchanged `Activity` Model, through
-//! `python/activity_history.py` and the flattener of `src/history.rs`.
+//! `model/activity_history.py` and the flattener of `src/history.rs`.
 //!
 //! The fixture `testdata/history/two-activities.json` holds two activities under
 //! `MaximumAttempts: 2`: A (event 5) completes and B (event 11) fails non-retryably, both at

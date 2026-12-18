@@ -1,9 +1,9 @@
 //! The protocol Model refines the feature Model `Activity` (fn-283.6): its `@abstraction` maps
 //! every protocol state to an `Activity` state, client actions correspond by `Actor.method`, and
 //! a System step either stutters or matches an `Activity` System step. Ported from
-//! `../feature/activity/refinement_checks.rs`, whose direction it keeps.
+//! `archive/wasm-live/model/feature/activity/refinement_checks.rs`, whose direction it keeps.
 //!
-//! - Each of the twelve selected Worlds of `../shared/protocol/activity/tests.rs` holds, with
+//! - Each of the twelve selected Worlds of `archive/wasm-live/model/shared/protocol/activity/tests.rs` holds, with
 //!   its edge and stutter counts pinned. The stutters are exactly the rejected stale
 //!   `Matching.poll` edges, which `Activity` rejects too, as a System step that changes nothing.
 //! - Each control is one exact edit of `protocol.py`, its `@abstraction` or its step, refuted

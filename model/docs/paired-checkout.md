@@ -37,7 +37,7 @@ absolute, and the tests run only after generation succeeds):
 ```sh
 temporal=$(pwd -P) umpire=$(cd ../umpire && pwd -P)
 mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p umpire-cli -- \
-  gen-go "$temporal/model/python/activity.py" \
+  gen-go "$temporal/model/activity.py" \
   --out "$temporal/model/conformance/activity/gen/activity" \
   --module temporal.local/umpire/activity &&
   cd "$temporal/model/conformance/activity" &&

@@ -1,6 +1,6 @@
 # Activity conformance
 
-This module binds the `Activity` Model ([`../../python/activity.py`](../../python/activity.py))
+This module binds the `Activity` Model ([`../../activity.py`](../../activity.py))
 to the Temporal frontend through a hand-written adapter, and drives a local `testcore` cluster
 through the Umpire driver (`hosts/go/driver`) with it. Nothing here is generated except `gen/`,
 which is git-ignored and never committed. There is no realization file.
@@ -26,7 +26,7 @@ every path is absolute, and the tests run only after generation succeeds, never 
 ```sh
 temporal=$(pwd -P) umpire=$(cd ../umpire && pwd -P)
 mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p umpire-cli -- \
-  gen-go "$temporal/model/python/activity.py" \
+  gen-go "$temporal/model/activity.py" \
   --out "$temporal/model/conformance/activity/gen/activity" \
   --module temporal.local/umpire/activity &&
   cd "$temporal/model/conformance/activity" &&

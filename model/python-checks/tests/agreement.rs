@@ -1,4 +1,4 @@
-//! The Python Models of `model/python` on their selected Worlds: the v1 interpreter and TLC
+//! The Python Models of `model` on their selected Worlds: the v1 interpreter and TLC
 //! agree, as the framework's P1 gate checks the Kettle (`umpire-cli` `tests/main/gate.rs`).
 //!
 //! - Each case lowers its Model with the project's `stdlib/` imports, passes `validate()`, and the
@@ -9,7 +9,7 @@
 //! - With `UMPIRE_BACKENDS=require` (nextest's `jvm` group; outside nextest
 //!   `UMPIRE_TLC_UNGROUPED=1`), TLC checks the emitted module too: the same class, the same
 //!   reached states and the same verdict per claim. Each such case writes TLC's output and the
-//!   comparison to `model/python/.umpire/evidence/agreement/<case>.txt`.
+//!   comparison to `model/.umpire/evidence/agreement/<case>.txt`.
 //!
 //! A World is written as in [`common`]. The Update Model has no World and no stale answers, so its
 //! case binds none and its edge count is the same with and without them.

@@ -1,4 +1,4 @@
-# The checks of the Python Models in `../python`: the agreement of the v1 interpreter and TLC
+# The checks of the Python Models in `..`: the agreement of the v1 interpreter and TLC
 # on each selected World, the refinement of `Activity` by the protocol, and the seeded mutants.
 # Its own workspace, so it builds against the sibling framework's current crates alone and not
 # against this directory's parent Rust workspace.

@@ -1,6 +1,6 @@
 # Update conformance
 
-This module binds the `Update` Model ([`../../python/update.py`](../../python/update.py)) to the
+This module binds the `Update` Model ([`../../update.py`](../../update.py)) to the
 unmodified `service/history/workflow/update` package and `common/effect.Buffer`, and drives them
 in process through the In-Process Harness that `umpire gen-go --harness` generates from the
 Model. There is no server, cluster or wire. Nothing here is generated except `gen/`, which is
@@ -31,12 +31,12 @@ added to that list.
 temporal=$(pwd -P) umpire=$(cd ../umpire && pwd -P)
 mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p umpire-cli -- \
   check explore native --record-out "$temporal/model/conformance/update/gen/records" \
-  "$temporal/model/python/update_intent.py" &&
+  "$temporal/model/update_intent.py" &&
   mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p umpire-cli -- \
-  gen-go --harness "$temporal/model/python/update.py" \
+  gen-go --harness "$temporal/model/update.py" \
   --out "$temporal/model/conformance/update/gen/update" --module temporal.local/umpire/update &&
   mise -C "$umpire" exec -- cargo run -q --manifest-path "$umpire/Cargo.toml" -p umpire-cli -- \
-  gen-go --harness "$temporal/model/python/update_intent.py" \
+  gen-go --harness "$temporal/model/update_intent.py" \
   --out "$temporal/model/conformance/update/gen/updateintent" \
   --module temporal.local/umpire/updateintent --package updateintent &&
   cd "$temporal/model/conformance/update" &&

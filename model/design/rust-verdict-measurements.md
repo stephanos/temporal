@@ -179,7 +179,7 @@ Exactly one warm `make model-time` ran after the source checkpoint, exiting 0 wi
 gate total 4.279 s (then a 30 s soft target) and checker edit/test inner loop 6.569 s (10 s),
 with every step under 2 s (`.flow/tmp/fn2107-model-time.log` keeps the step table).
 fn-210.22's 3.038 s inner / 3.629 s gate observation was retained without retry. The current
-receipts, after the gate grew, are under [Front end and back ends](../DESIGN.md#front-end-and-back-ends-fn-238).
+receipts, after the gate grew, are under [Front end and back ends](../archive/wasm-live/model/DESIGN.md#front-end-and-back-ends-fn-238).
 
 The pre-edit release workspace baseline passed. Final `make model-check` and
 `cargo test --workspace --release --message-format=json` both exited 0, covering the real

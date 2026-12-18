@@ -1,4 +1,4 @@
-// Package activity binds the Activity Model (model/python/activity.py) to the Temporal frontend
+// Package activity binds the Activity Model (model/activity.py) to the Temporal frontend
 // through a hand-written driver.Adapter and driver.Assigner. It speaks Temporal's own request and
 // response types and the generated Model's own constants and entries; README.md maps every
 // field it touches.

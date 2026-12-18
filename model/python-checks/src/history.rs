@@ -1,5 +1,5 @@
 //! Flattens a protojson Workflow Event History into the JSON Lines that
-//! `umpire judge --log` reads for `python/activity_history.py`.
+//! `umpire judge --log` reads for `model/activity_history.py`.
 //!
 //! A History is one document whose events carry transitions, and `--log` reads one object per
 //! line, each naming its entity and the state it asserts. This turns the first into the second

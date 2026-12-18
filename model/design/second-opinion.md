@@ -215,7 +215,7 @@ Fn-212.2 implements the selected build-time source reader and pinned real TLC ru
 The observer proposal above now has executable controls for maximality, scoped dead ends,
 explicit weak fairness, self-loops with outcomes/facts and real-edge bounds. The admitted
 shared corpus compares complete sets and verdicts, including both 283-state Kettles and
-negative trace replay. [DESIGN.md](../DESIGN.md#tlc-source-backend-fn-212) records the
+negative trace replay. [DESIGN.md](../archive/wasm-live/model/DESIGN.md#tlc-source-backend-fn-212) records the
 supported source forms and remaining refusals. The standalone typed Module entry point
 does not explore natively; a cut native reference supplies no agreement evidence.
 
