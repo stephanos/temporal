@@ -9,7 +9,7 @@ from enum import Enum, auto
 
 from umpire import Fact
 
-from lib import countdown
+from stdlib import countdown
 
 
 class TimeoutType(Enum):

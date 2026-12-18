@@ -24,8 +24,8 @@ from umpire import (
     progress,
 )
 
-from lib import closable, countdown, deadlines
-from lib.deadlines import Expired, TimeoutType
+from stdlib import closable, countdown, deadlines
+from stdlib.deadlines import Expired, TimeoutType
 
 MAX_ATTEMPTS = 3
 MAX_TICKS = 3

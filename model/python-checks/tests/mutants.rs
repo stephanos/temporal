@@ -1,7 +1,7 @@
 //! Seeded source mutants of the protocol Model (fn-283.6, fn-332.1): the twenty protocol
 //! source-only mutants of `../shared/protocol/activity/mutants.rs`, each one exact edit of
 //! `protocol.py` ([`common::mutant_in`]) that touches no claim line ([`claim_lines`]). A
-//! twenty-first, in `lib/deadlines.py`, swaps `StartToClose` and `Heartbeat` in `expiring`; the
+//! twenty-first, in `stdlib/deadlines.py`, swaps `StartToClose` and `Heartbeat` in `expiring`; the
 //! `deadlines` scenarios catch it.
 //!
 //! On the Rust harness's World, each mutant's reached graph differs from the healthy one (some
@@ -345,19 +345,19 @@ fn the_claim_guard_refuses_edits_of_claims() {
     assert!(claims_untouched(&healthy, &effect));
 }
 
-/// `lib/deadlines.py` with `StartToClose` and `Heartbeat` swapped in `expiring`'s priority. Both
+/// `stdlib/deadlines.py` with `StartToClose` and `Heartbeat` swapped in `expiring`'s priority. Both
 /// Models' `tick` and claims read the same order, so no claim refutes it and the refinement
 /// still holds; the simultaneous-expiry scenarios of both Models fail on it.
 #[test]
 fn the_simultaneous_expiry_scenarios_fail_on_a_swapped_priority() {
     let swapped = mutant(
-        &common::read("lib/deadlines.py"),
+        &common::read("stdlib/deadlines.py"),
         "    if countdown.expired(start_to_close):\n        return TimeoutType.START_TO_CLOSE\n    if countdown.expired(heartbeat):\n        return TimeoutType.HEARTBEAT\n",
         "    if countdown.expired(heartbeat):\n        return TimeoutType.HEARTBEAT\n    if countdown.expired(start_to_close):\n        return TimeoutType.START_TO_CLOSE\n",
     );
     assert_eq!(failing(&[]), Vec::<String>::new(), "the healthy project");
     assert_eq!(
-        failing(&[("lib/deadlines.py", &swapped)]),
+        failing(&[("stdlib/deadlines.py", &swapped)]),
         [
             "tests_activity.py::a_simultaneous_expiry_is_start_to_close_by_priority",
             "tests_protocol.py::a_simultaneous_expiry_is_start_to_close_by_priority",
