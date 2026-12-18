@@ -28,8 +28,8 @@ from umpire import (
 )
 
 from activity import Activity, Phase
-from lib import countdown, deadlines
-from lib.deadlines import Expired, TimeoutType
+from stdlib import countdown, deadlines
+from stdlib.deadlines import Expired, TimeoutType
 
 MAX_ATTEMPTS = 3
 MAX_TICKS = 3

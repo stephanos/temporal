@@ -1,7 +1,7 @@
 //! The Python Models of `model/python` on their selected Worlds: the v1 interpreter and TLC
 //! agree, as the framework's P1 gate checks the Kettle (`umpire-cli` `tests/main/gate.rs`).
 //!
-//! - Each case lowers its Model with the project's `lib/` imports, passes `validate()`, and the
+//! - Each case lowers its Model with the project's `stdlib/` imports, passes `validate()`, and the
 //!   interpreter reaches the pinned states and edges with every claim holding.
 //! - The edges include the stale `NOT_FOUND` answers of the owner's 2026-12-10 decision
 //!   (`respond_completed`, `respond_failed` or `record_heartbeat` naming another attempt).

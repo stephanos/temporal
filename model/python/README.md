@@ -1,14 +1,14 @@
 # Temporal Python Models
 
-One Umpire Python project for the Temporal consumer, so its Models share `lib/`:
+One Umpire Python project for the Temporal consumer, so its Models share `stdlib/`, the one shared-library directory (renamed from `lib/` to match fn-332 R1):
 
 - `activity.py`: the feature activity Model, ported from `../feature/activity/model.rs`.
 - `protocol.py`: the standalone activity protocol Model, ported from
   `../shared/protocol/activity/model.rs`. It is authored from the pinned API, not from the
   feature Model.
-- `lib/countdown.py`, `lib/closable.py`: countdown mechanics and closure laws, with no actors,
+- `stdlib/countdown.py`, `stdlib/closable.py`: countdown mechanics and closure laws, with no actors,
   World or Model.
-- `lib/deadlines.py`: Temporal's `TimeoutType`, the `Expired` fact and `expiring`, the one place
+- `stdlib/deadlines.py`: Temporal's `TimeoutType`, the `Expired` fact and `expiring`, the one place
   that orders the deadlines (see [Expiry facts](#expiry-facts)).
 - `update.py`: one Workflow Update in one Update Registry lifetime, authored from
   `service/history/workflow/update` (see [The Update Model](#the-update-model)).
@@ -106,7 +106,7 @@ the Models need another rejection.
 As in Rust, a Tick that expires a budget emits exactly one fact naming the expiry that decides,
 `Expired(timeout=...)` (the Rust feature's `ExpiredDeadline`, the protocol's `Expired`); a Tick
 that expires nothing emits none. Both Models import the fact and its `TimeoutType` from
-`lib/deadlines.py`, so the refinement's facts correspond by construction. `expiring` orders the
+`stdlib/deadlines.py`, so the refinement's facts correspond by construction. `expiring` orders the
 expired budgets, ScheduleToClose, StartToClose, Heartbeat, then ScheduleToStart, and is the only
 place that order is written: each `tick` calls it on the consumed budgets, and each Model's
 property `due` calls it on the budgets one tick ahead, which the priority claims read
@@ -187,7 +187,7 @@ postconditions that judge every action are step invariants (`terminal_is_final`,
 `execution_expiry_dominates`, `local_expiry_priority_retains_its_cause` and
 `pending_expiry_is_not_acknowledgement` on `tick`. The Rust nested `if` of
 `local_expiry_priority_retains_its_cause` becomes the property `due`, the expiry the next Tick
-selects by `lib/deadlines.py`'s priority, and `due_cause`, the failure that expiry retains
+selects by `stdlib/deadlines.py`'s priority, and `due_cause`, the failure that expiry retains
 through the module function `cause`. The claim reads `due_cause` because the subset narrows an
 optional only in a local or a field, not in `before(self).due`.
 
@@ -351,7 +351,7 @@ were recounted natively after the late-heartbeat input, as for the Activity Mode
 `../python-checks` is a small Cargo crate with its own workspace that depends only on the
 sibling framework's current crates. It holds the refinement, mutant and scenario checks above
 and this agreement check. For each Model and World below it lowers the Model with
-the project's `lib/`, passes `validate()`, and pins the interpreter's reached states, edges and
+the project's `stdlib/`, passes `validate()`, and pins the interpreter's reached states, edges and
 every claim's verdict (all hold). It also pins the edges without the stale `NOT_FOUND` answers
 against the Rust Model's count. Worlds are bound by field name. Under `UMPIRE_BACKENDS=require` TLC checks the emitted module
 too and must give the same class, the same reached states and the same verdict per claim; each

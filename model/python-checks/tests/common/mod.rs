@@ -1,4 +1,4 @@
-//! What the checks share: the project's Model sources, lowered with its `lib/` imports, a World
+//! What the checks share: the project's Model sources, lowered with its `stdlib/` imports, a World
 //! string bound by field name, and the exact source edits of the seeded controls.
 //!
 //! A World is written `maximum_attempts/schedule_to_start,start_to_close,schedule_to_close,
@@ -161,7 +161,7 @@ pub fn scenarios(
         std::process::id(),
         COPIES.fetch_add(1, Ordering::Relaxed)
     ));
-    for directory in ["", "lib"] {
+    for directory in ["", "stdlib"] {
         fs::create_dir_all(copy.join(directory)).unwrap_or_else(|error| panic!("{error}"));
         for entry in fs::read_dir(root.join(directory)).unwrap_or_else(|error| panic!("{error}")) {
             let path = entry.unwrap_or_else(|error| panic!("{error}")).path();

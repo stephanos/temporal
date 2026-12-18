@@ -1,6 +1,6 @@
 //! Every scenario group of the project passes on its World ([`common::GROUPS`]), run in-process
 //! through `umpire test`. The groups beside the default need their own World, so only this check
-//! runs them: the `deadlines` group is what guards `lib/deadlines.py`'s priority order.
+//! runs them: the `deadlines` group is what guards `stdlib/deadlines.py`'s priority order.
 
 mod common;
 
