@@ -24,9 +24,14 @@ From the workspace root, with the sibling framework checkout:
 
 ```sh
 mise -C umpire exec -- cargo run -p umpire-cli -- check explore native temporal/model/python
-UMPIRE_BACKENDS=require mise -C umpire exec -- cargo run -p umpire-cli -- check explore tlc temporal/model/python
+UMPIRE_BACKENDS=require mise -C umpire exec -- cargo run -p umpire-cli -- check explore tlc \
+  temporal/model/python/activity.py temporal/model/python/protocol.py temporal/model/python/update.py
 mise -C umpire exec -- cargo run -p umpire-cli -- test temporal/model/python
 ```
+
+The expected refutations of `pyproject.toml` apply to `explore native` only, so a directory-wide
+`explore tlc` also checks `update_intent.py`, whose four refuted claims TLC agrees with and which
+therefore exits 1; the TLC command above names the three healthy Models.
 
 `--world FIELD=VALUE` overrides a Model's default World in `pyproject.toml` (Activity: three
 attempts; Protocol: two; both with one-tick ScheduleToStart and StartToClose and no global or
