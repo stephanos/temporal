@@ -195,9 +195,10 @@ leave it unexplained at the named step of a witness that the healthy shim passes
 ## Findings
 
 `update_intent.py` is a variant of `Update` that adds four claims of intended behaviour, each
-refuted by the server as it is. `umpire check explore native --record-out` writes the shortest
-refutation of each as a judged record, and `ReproduceRecord` drives the unmodified package along
-it: the test passes if and only if the package refutes the same claim at the record's last step.
+refuted by the server as it is. Each claim has a `known(...)` entry that scopes its expected
+counterexamples. `umpire check explore native --record-out` writes the shortest refutation of
+each as a judged record. `ReproduceRecord` passes when the unmodified package refutes the same
+claim at the record's last step.
 
 | Claim | Steps | Reading |
 | --- | --- | --- |

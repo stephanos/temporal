@@ -13,8 +13,8 @@ One Umpire Python project for the Temporal consumer, so its Models share `stdlib
 - `update.py`: one Workflow Update in one Update Registry lifetime, authored from
   `service/history/workflow/update` (see [The Update Model](#the-update-model)).
 - `update_intent.py`: a variant of `Update` with four intended behaviours the server does not
-  have, refuted on purpose; `conformance/update` replays each refutation against the package
-  (see [Findings](conformance/update/README.md#findings)).
+  have. Its `known(...)` entries scope the expected refutations, which `conformance/update`
+  replays against the package (see [Findings](conformance/update/README.md#findings)).
 - `activity_history.py`: a log realization that judges a recorded Workflow Event History against
   `Activity` (`umpire judge --log`); see `python-checks/testdata/history/README.md`.
 - `tests_activity.py`, `tests_protocol.py`: scenarios and a search on each Model's default World,
@@ -30,9 +30,9 @@ UMPIRE_BACKENDS=require mise -C umpire exec -- cargo run -p umpire-cli -- check 
 mise -C umpire exec -- cargo run -p umpire-cli -- test "$model_dir"
 ```
 
-The expected refutations of `pyproject.toml` apply to `explore native` only, so a directory-wide
-`explore tlc` also checks `update_intent.py`, whose four refuted claims TLC agrees with and which
-therefore exits 1; the TLC command above names the three healthy Models.
+Native exploration checks that every counterexample of each Update intent claim matches its
+`known(...)` pattern. The TLC command above selects the three healthy Models while support
+for checking the scoped expectations in `update_intent.py` is pending.
 
 `--world FIELD=VALUE` overrides a Model's default World in `pyproject.toml` (Activity: three
 attempts; Protocol: two; both with one-tick ScheduleToStart and StartToClose and no global or

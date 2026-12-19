@@ -39,4 +39,4 @@ heartbeat_timeout = "none"
 "update.py" = ["induction unjudged"]
 # `update_intent.py` states four intended behaviours the server does not have, and refutes each on
 # purpose; conformance/update replays the records against the package.
-"update_intent.py" = ["no_delivered_waiter_left_behind", "no_waiter_left_behind", "aborted_leaves_registry", "rejection_reported_distinctly", "induction unjudged"]
+"update_intent.py" = ["induction unjudged"]
